@@ -39,6 +39,8 @@ struct PnpConfig {
     double k3 = 0.0;
     double armor_width = 0.135;   ///< 与 SMALL_ARMOR_WIDTH 一致
     double armor_height = 0.056;  ///< 与 LIGHTBAR_LENGTH 一致
+    int image_width = 0;          ///< >0 时，任一角点出画幅就判这帧不可见
+    int image_height = 0;
 };
 
 struct SensorConfig {

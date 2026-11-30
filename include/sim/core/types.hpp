@@ -148,6 +148,12 @@ struct Observation {
     /// PnP 打开时：z = [yaw, pitch, distance, armor_yaw] 的协方差。armor_yaw 取内向角。
     bool has_ypd_cov = false;
     Eigen::Matrix4d R_ypd = Eigen::Matrix4d::Zero();
+    /// IPPE 的另一个正深度解。主解仍按朝向最大的那个。
+    bool has_alt_pose = false;
+    Eigen::Vector4d z_alt = Eigen::Vector4d::Zero();
+    Eigen::Matrix4d R_ypd_alt = Eigen::Matrix4d::Zero();
+    double reproj_rms = 0.0;
+    double reproj_rms_alt = 0.0;
 };
 
 /// 仅用于评估 / 调试的旁注。**滤波器禁止读取**。
