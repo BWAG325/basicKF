@@ -33,8 +33,24 @@ sensor:
     interval: 0.0125      # 名义帧间隔 [s]
     jitter: 0.0025       # 每帧 ±抖动，模拟实车非均匀观测
   seed: 42
-  position_sigma: [0.01, 0.01, 0.01]   # 先按对称高斯占位，PnP 误差特性后续再替换
+  position_sigma: [0.01, 0.01, 0.01]   # 名义 3D 尺度；启用 colored_noise 后按 PnP 视线各向异性重分配
   normal_sigma: 0.01
+  colored_noise:                       # 实际 PnP 工况有色噪声（双时间尺度 AR(1) + 视线深度放大 + 重尾）
+    enabled: true
+    colored_ratio: 0.82                # 有色分量振幅占比（方差占比 α² ≈ 67%，其余为白噪基底）
+    corr_time: 0.20                    # 主有色相关时间常数 [s]
+    slow_ratio: 0.35                   # 慢漂移分量占比（模拟光照/曝光/外参慢漂）
+    slow_corr_time: 1.50               # 慢漂移相关时间常数 [s]
+    student_t_dof: 5.0                 # Student-t 自由度（<=2 为高斯；5 呈典型 PnP 尖峰厚尾）
+    outlier_prob: 0.02                 # 单帧离群/角点误检/IPPE 歧义跳变概率
+    outlier_scale: 3.5                 # 离群帧深度与法向放大倍数
+    depth_ratio: 5.0                   # 名义距离正对时：视线深度 std / 横向 std
+    ref_range: 0.0                     # <=0 自动取相机到 target 的名义距离
+    oblique_power: 0.75                # 斜视角放大指数 (1/|cos θ|)^γ
+    depth_yaw_corr: 0.45               # 深度误差与装甲板法向偏航误差相关系数
+    normal_oblique_gain: 1.5           # 斜视角下法向角噪声额外放大
+    pnp_shift_ratio: 0.45              # pnp.enabled=true 时 4 角点整体平移共模占比
+    pnp_scale_ratio: 0.55              # pnp.enabled=true 时灯条宽/高尺度膨胀共模占比
   dropout: 0.02
   max_range: 20.0
   facing_min_cos: 0.2

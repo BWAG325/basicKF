@@ -12,8 +12,11 @@ endif()
 
 # 把工程根目录编进程序：相对路径统一相对工程根解析，CLion / 命令行行为一致
 add_compile_definitions(SIM_PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if (WIN32)
+    add_compile_definitions(_USE_MATH_DEFINES)
+endif()
 
-find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+find_package(Eigen3 REQUIRED NO_MODULE)
 find_package(yaml-cpp REQUIRED)
 find_package(OpenCV REQUIRED)
 

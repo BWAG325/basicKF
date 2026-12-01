@@ -663,6 +663,200 @@ void testArmorRingOffset() {
     check(dmax > 0.33 && dmin < 0.12, "偏心圆环：到车体中心的距离应有明显变化");
 }
 
+void testColoredNoiseTemporalAndOrder() {
+    const sim::Simulator sim = makeSim();
+    const sim::RobotTruth truth = sim.truth();
+
+    sim::SensorConfig cfg = frontCameraSensor();
+    cfg.interval = 0.0125;
+    cfg.jitter = 0.0;
+    cfg.position_sigma = sim::Vec3::Constant(0.02);
+    cfg.normal_sigma = 0.015;
+    cfg.colored.enabled = true;
+    cfg.colored.colored_ratio = 0.85;
+    cfg.colored.corr_time = 0.20;
+    cfg.colored.slow_ratio = 0.35;
+    cfg.colored.slow_corr_time = 1.50;
+    cfg.colored.student_t_dof = 5.0;
+    cfg.colored.outlier_prob = 0.02;
+    cfg.colored.outlier_scale = 3.5;
+
+    const sim::GaussianSensor sensor(cfg);
+    const sim::ArmorTruth& ref = truth.armors[0];
+    const sim::Vec3 u_r = (ref.p - cfg.camera.position).normalized();
+
+    const int N = 4000;
+    std::vector<double> er;
+    er.reserve(static_cast<std::size_t>(N));
+    std::vector<sim::Observation> forward;
+    forward.reserve(static_cast<std::size_t>(N));
+
+    for (int k = 0; k < N; ++k) {
+        const double t = k * cfg.interval;
+        const sim::Observation obs = sensor.observeArmorAt(truth, t, static_cast<std::uint64_t>(k), 0);
+        check(obs.valid && obs.p.allFinite() && obs.n.allFinite(), "有色噪声观测必须有效且有限");
+        er.push_back((obs.p - ref.p).dot(u_r));
+        forward.push_back(obs);
+    }
+
+    // 帧号唯一决定噪声、且与求值顺序无关
+    const sim::Observation same_a = sensor.observeArmorAt(truth, 1.0, 42, 0);
+    const sim::Observation same_b = sensor.observeArmorAt(truth, 99.0, 42, 0);
+    checkNear((same_a.p - same_b.p).norm(), 0.0, 1e-15, "有色噪声应只由帧号决定");
+    checkNear((same_a.n - same_b.n).norm(), 0.0, 1e-15, "有色法向噪声应只由帧号决定");
+
+    std::vector<std::size_t> order(200);
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::mt19937_64 shuf(19);
+    std::shuffle(order.begin(), order.end(), shuf);
+    bool order_ok = true;
+    for (std::size_t idx : order) {
+        const sim::Observation got =
+            sensor.observeArmorAt(truth, static_cast<double>(idx) * cfg.interval, idx, 0);
+        if (got.p != forward[idx].p || got.n != forward[idx].n) order_ok = false;
+    }
+    check(order_ok, "有色噪声必须与求值顺序无关（无状态确定性）");
+
+    // 验证时间自相关（显著正相关且随滞后衰减）及重尾峰度（kurtosis > 0）
+    double mean = 0.0;
+    for (double x : er) mean += x;
+    mean /= static_cast<double>(N);
+    double m2 = 0.0, m4 = 0.0, c1 = 0.0, c8 = 0.0;
+    for (int k = 0; k < N; ++k) {
+        const double d = er[static_cast<std::size_t>(k)] - mean;
+        m2 += d * d;
+        m4 += d * d * d * d;
+        if (k >= 1) c1 += d * (er[static_cast<std::size_t>(k - 1)] - mean);
+        if (k >= 8) c8 += d * (er[static_cast<std::size_t>(k - 8)] - mean);
+    }
+    const double var = m2 / static_cast<double>(N);
+    const double acf1 = (c1 / static_cast<double>(N - 1)) / std::max(var, 1e-12);
+    const double acf8 = (c8 / static_cast<double>(N - 8)) / std::max(var, 1e-12);
+    const double excess_kurtosis = (m4 / static_cast<double>(N)) / std::max(var * var, 1e-24) - 3.0;
+
+    check(acf1 > 0.45 && acf1 < 0.90, "有色噪声 lag-1 自相关应显著为正（got=" + std::to_string(acf1) + "）");
+    check(acf8 > 0.20 && acf8 < acf1, "有色噪声 lag-8 自相关应为正且小于 lag-1");
+    check(excess_kurtosis > 0.5,
+          "PnP 有色重尾噪声超额峰度应 > 0.5（got=" + std::to_string(excess_kurtosis) + "）");
+}
+
+void testColoredNoisePnpGeometry() {
+    // 旋转车体 45° 使 0 号装甲板呈斜视角，验证视线深度各向异性、深度-偏航耦合与距离缩放
+    sim::RobotState oblique_state = makeState();
+    oblique_state.q = sim::Quat(Eigen::AngleAxisd(sim::kPi / 4.0, sim::Vec3::UnitZ()));
+    const sim::Simulator sim_oblique = makeSim(oblique_state);
+    const sim::RobotTruth truth = sim_oblique.truth();
+
+    sim::SensorConfig cfg = frontCameraSensor();
+    cfg.interval = 0.0125;
+    cfg.position_sigma = sim::Vec3::Constant(0.02);
+    cfg.normal_sigma = 0.02;
+    cfg.colored.enabled = true;
+    cfg.colored.depth_ratio = 5.0;
+    cfg.colored.student_t_dof = 0.0;  // 纯高斯有色以便稳定检验二阶矩与协方差
+    cfg.colored.outlier_prob = 0.0;
+    cfg.colored.depth_yaw_corr = 0.55;
+
+    const sim::GaussianSensor sensor(cfg);
+    const sim::ArmorTruth& a = truth.armors[0];
+    const sim::Vec3 u_r = (a.p - cfg.camera.position).normalized();
+    const sim::Vec3 u_h = sim::Vec3::UnitZ().cross(u_r).normalized();
+    const double true_yaw = std::atan2(a.n.y(), a.n.x());
+
+    const int N = 4000;
+    double sr2 = 0.0, sh2 = 0.0, sy2 = 0.0, sry = 0.0;
+    sim::Mat3 last_R = sim::Mat3::Zero();
+    for (int k = 0; k < N; ++k) {
+        const sim::Observation obs = sensor.observeArmorAt(truth, k * cfg.interval, static_cast<std::uint64_t>(k), 0);
+        const sim::Vec3 dp = obs.p - a.p;
+        const double dr = dp.dot(u_r);
+        const double dh = dp.dot(u_h);
+        const double obs_yaw = std::atan2(obs.n.y(), obs.n.x());
+        const double dy = sim::wrapPi(obs_yaw - true_yaw);
+        sr2 += dr * dr;
+        sh2 += dh * dh;
+        sy2 += dy * dy;
+        sry += dr * dy;
+        last_R = obs.R_pos;
+    }
+    const double std_r = std::sqrt(sr2 / N);
+    const double std_h = std::sqrt(sh2 / N);
+    const double corr_ry = (sry / N) / std::sqrt(std::max(1e-18, (sr2 / N) * (sy2 / N)));
+
+    check(std_r > 4.0 * std_h, "斜视角下视线深度误差应远大于横向误差（ratio=" +
+                                   std::to_string(std_r / std::max(std_h, 1e-9)) + "）");
+    check(std::abs(corr_ry) > 0.25,
+          "斜视角下深度误差与法向偏航误差应显著相关（corr=" + std::to_string(corr_ry) + "）");
+    checkNear((last_R - last_R.transpose()).norm(), 0.0, 1e-12, "obs.R_pos 必须对称");
+    check(u_r.dot(last_R * u_r) > 15.0 * u_h.dot(last_R * u_h),
+          "obs.R_pos 的主方差方向应对齐相机视线");
+
+    // 远距离缩放：距离翻倍时深度方差增长应显著快于横向方差
+    sim::SensorConfig far_cfg = cfg;
+    far_cfg.colored.ref_range = 3.0;
+    far_cfg.camera.position = sim::Vec3(6.0, 0.0, 1.0);
+    const sim::GaussianSensor far_sensor(far_cfg);
+    const sim::Observation obs_far = far_sensor.observeArmorAt(truth, 0.0, 0, 0);
+    const sim::Vec3 u_r_far = (a.p - far_cfg.camera.position).normalized();
+    const double var_r_near = u_r.dot(last_R * u_r);
+    const double var_r_far = u_r_far.dot(obs_far.R_pos * u_r_far);
+    check(var_r_far > 8.0 * var_r_near, "距离约翻倍时 PnP 深度方差应近似按 d^4 增长");
+}
+
+void testColoredPnpPixelMode() {
+    const sim::Simulator sim = makeSim();
+    const sim::RobotTruth truth = sim.truth();
+
+    sim::SensorConfig cfg = frontCameraSensor();
+    cfg.interval = 0.0125;
+    cfg.camera.position = sim::Vec3(4.0, 0.0, 0.35);
+    cfg.camera.target = sim::Vec3(0.0, 0.0, 0.18);
+    cfg.pnp.enabled = true;
+    cfg.pnp.pixel_sigma = 0.0;
+    cfg.colored.enabled = true;
+
+    // pixel_sigma = 0 时即便启用 colored_noise 也必须精确回到真值
+    {
+        const sim::GaussianSensor sensor0(cfg);
+        const sim::Observation o0 = sensor0.observeArmorAt(truth, 0.0, 0, 0);
+        check(o0.valid, "零像素噪声 PnP 应有效");
+        checkNear((o0.p - truth.armors[0].p).norm(), 0.0, 5e-3, "零像素噪声 PnP 位置应回到真值");
+    }
+
+    // pixel_sigma = 1.0 时 PnP 求解深度误差应具有显著帧间时间相关性，且顺序无关
+    cfg.pnp.pixel_sigma = 1.0;
+    const sim::GaussianSensor sensor(cfg);
+    const sim::ArmorTruth& a = truth.armors[0];
+    const sim::Vec3 u_r = (a.p - cfg.camera.position).normalized();
+
+    const int N = 600;
+    std::vector<double> dr;
+    dr.reserve(static_cast<std::size_t>(N));
+    std::vector<sim::Observation> seq;
+    seq.reserve(static_cast<std::size_t>(N));
+    for (int k = 0; k < N; ++k) {
+        const sim::Observation o = sensor.observeArmorAt(truth, k * cfg.interval, static_cast<std::uint64_t>(k), 0);
+        check(o.valid && o.has_ypd_cov, "有色像素 PnP 观测应有效并输出 R_ypd");
+        dr.push_back((o.p - a.p).dot(u_r));
+        seq.push_back(o);
+    }
+
+    const sim::Observation o_rev = sensor.observeArmorAt(truth, 5.0, 123, 0);
+    checkNear((o_rev.p - seq[123].p).norm(), 0.0, 1e-12, "有色像素 PnP 必须与求值顺序无关");
+
+    double mean = 0.0;
+    for (double x : dr) mean += x;
+    mean /= static_cast<double>(N);
+    double v = 0.0, c1 = 0.0;
+    for (int k = 0; k < N; ++k) {
+        const double d = dr[static_cast<std::size_t>(k)] - mean;
+        v += d * d;
+        if (k >= 1) c1 += d * (dr[static_cast<std::size_t>(k - 1)] - mean);
+    }
+    const double acf1 = (c1 / static_cast<double>(N - 1)) / std::max(v / static_cast<double>(N), 1e-12);
+    check(acf1 > 0.35, "有色像素 PnP 测距误差应有显著正自相关（acf1=" + std::to_string(acf1) + "）");
+}
+
 }  // namespace
 
 int main() {
@@ -692,6 +886,9 @@ int main() {
     testEllipseController();
     testArmorRingShape();
     testArmorRingOffset();
+    testColoredNoiseTemporalAndOrder();
+    testColoredNoisePnpGeometry();
+    testColoredPnpPixelMode();
     testAllSimConfigs();
 
     if (g_fail == 0) {

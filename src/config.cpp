@@ -288,6 +288,46 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
             sensor.pnp.k3 = getD(pnp, "k3", sensor.pnp.k3);
             sensor.pnp.armor_width = getD(pnp, "armor_width", sensor.pnp.armor_width);
             sensor.pnp.armor_height = getD(pnp, "armor_height", sensor.pnp.armor_height);
+            sensor.pnp.image_width = getI(pnp, "image_width", sensor.pnp.image_width);
+            sensor.pnp.image_height = getI(pnp, "image_height", sensor.pnp.image_height);
+        }
+        if (const YAML::Node cn = sen["colored_noise"]) {
+            sensor.colored.enabled = getB(cn, "enabled", true);
+            sensor.colored.colored_ratio = getD(cn, "colored_ratio", sensor.colored.colored_ratio);
+            sensor.colored.corr_time = getD(cn, "corr_time", sensor.colored.corr_time);
+            sensor.colored.slow_ratio = getD(cn, "slow_ratio", sensor.colored.slow_ratio);
+            sensor.colored.slow_corr_time = getD(cn, "slow_corr_time", sensor.colored.slow_corr_time);
+            sensor.colored.student_t_dof = getD(cn, "student_t_dof", sensor.colored.student_t_dof);
+            sensor.colored.outlier_prob = getD(cn, "outlier_prob", sensor.colored.outlier_prob);
+            sensor.colored.outlier_scale = getD(cn, "outlier_scale", sensor.colored.outlier_scale);
+            sensor.colored.depth_ratio = getD(cn, "depth_ratio", sensor.colored.depth_ratio);
+            sensor.colored.ref_range = getD(cn, "ref_range", sensor.colored.ref_range);
+            sensor.colored.range_scale_min = getD(cn, "range_scale_min", sensor.colored.range_scale_min);
+            sensor.colored.range_scale_max = getD(cn, "range_scale_max", sensor.colored.range_scale_max);
+            sensor.colored.oblique_power = getD(cn, "oblique_power", sensor.colored.oblique_power);
+            sensor.colored.min_facing_cos = getD(cn, "min_facing_cos", sensor.colored.min_facing_cos);
+            sensor.colored.depth_yaw_corr = getD(cn, "depth_yaw_corr", sensor.colored.depth_yaw_corr);
+            sensor.colored.normal_oblique_gain =
+                getD(cn, "normal_oblique_gain", sensor.colored.normal_oblique_gain);
+            sensor.colored.pnp_shift_ratio = getD(cn, "pnp_shift_ratio", sensor.colored.pnp_shift_ratio);
+            sensor.colored.pnp_scale_ratio = getD(cn, "pnp_scale_ratio", sensor.colored.pnp_scale_ratio);
+
+            if (sensor.colored.colored_ratio < 0.0 || sensor.colored.colored_ratio > 1.0)
+                fail("sensor.colored_noise.colored_ratio 必须在 [0, 1]");
+            if (sensor.colored.corr_time < 0.0 || sensor.colored.slow_corr_time < 0.0)
+                fail("sensor.colored_noise.corr_time / slow_corr_time 必须 >= 0");
+            if (sensor.colored.slow_ratio < 0.0 || sensor.colored.slow_ratio > 1.0)
+                fail("sensor.colored_noise.slow_ratio 必须在 [0, 1]");
+            if (sensor.colored.outlier_prob < 0.0 || sensor.colored.outlier_prob > 1.0)
+                fail("sensor.colored_noise.outlier_prob 必须在 [0, 1]");
+            if (sensor.colored.outlier_scale < 1.0)
+                fail("sensor.colored_noise.outlier_scale 必须 >= 1");
+            if (sensor.colored.depth_ratio < 1.0)
+                fail("sensor.colored_noise.depth_ratio 必须 >= 1");
+            if (!(sensor.colored.min_facing_cos > 0.0 && sensor.colored.min_facing_cos <= 1.0))
+                fail("sensor.colored_noise.min_facing_cos 必须在 (0, 1]");
+            if (std::abs(sensor.colored.depth_yaw_corr) >= 1.0)
+                fail("sensor.colored_noise.depth_yaw_corr 必须在 (-1, 1)");
         }
     }
     setup.sensor = sensor;

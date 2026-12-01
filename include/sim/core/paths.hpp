@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 // CMake 会把工程根目录编进来（见 CMakeLists.txt 的 add_compile_definitions）。
@@ -21,13 +22,13 @@ inline const std::string& projectRoot() {
 /// 语义与 auto_aim_ 的 tools::project_path() 一致：
 ///   "configs/sim/a.yaml"  -> "<project>/configs/sim/a.yaml"
 ///   "./configs/sim/a.yaml" -> 同上（去掉开头的 ./）
-///   "/abs/path/a.yaml"    -> 原样
+///   "/abs/path/a.yaml"    -> 原样（兼容 Windows 盘符绝对路径）
 inline std::string resolvePath(const std::string& path) {
     if (path.empty()) return path;
-    if (path.front() == '/') return path;
+    if (path.front() == '/' || std::filesystem::path(path).is_absolute()) return path;
 
     std::string rel = path;
-    if (rel.size() >= 2 && rel[0] == '.' && rel[1] == '/') rel = rel.substr(2);
+    if (rel.size() >= 2 && rel[0] == '.' && (rel[1] == '/' || rel[1] == '\\')) rel = rel.substr(2);
     return projectRoot() + "/" + rel;
 }
 

@@ -30,6 +30,7 @@ sensor:
   seed: 77
   position_sigma: [0.02, 0.02, 0.02]
   normal_sigma: 0.01
+  colored_noise: {enabled: true}
   dropout: 0.02
   max_range: 25.0
   facing_min_cos: 0.2

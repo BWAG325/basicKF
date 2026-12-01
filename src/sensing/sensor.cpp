@@ -1,6 +1,7 @@
 #include "sim/sensing/sensor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -18,7 +19,39 @@ constexpr std::uint64_t kChDrop = 3;
 constexpr std::uint64_t kChInterval = 4;
 constexpr std::uint64_t kChPnp = 5;
 
+constexpr std::uint64_t kChColoredPosBase = 100;     // 100..102: 3D LOS 位置（白 + 快 AR1 + 慢 AR1）
+constexpr std::uint64_t kChColoredNormalBase = 110;  // 110..112: 2D 法向角（白 + 快 AR1 + 慢 AR1）
+constexpr std::uint64_t kChColoredOutlier = 120;     // 偶发离群脉冲触发
+constexpr std::uint64_t kChPnpIndBase = 130;         // 130..132: 4 角点独立像素有色噪声（8 维）
+constexpr std::uint64_t kChPnpShiftBase = 140;       // 140..142: 4 角点整体平移共模有色漂移（2 维）
+constexpr std::uint64_t kChPnpScaleBase = 150;       // 150..152: 灯条宽/高尺度共模膨胀漂移（2 维）
+constexpr std::uint64_t kChPnpOutlier = 160;         // 单灯条重尾离群跳变
+
 double wrapToPi(double a) { return std::atan2(std::sin(a), std::cos(a)); }
+
+double nominalDt(const SensorConfig& cfg) {
+    if (!cfg.intervals.empty()) {
+        double sum = 0.0;
+        for (double d : cfg.intervals) sum += std::max(d, 1e-6);
+        return sum / static_cast<double>(cfg.intervals.size());
+    }
+    return std::max(cfg.interval, 1e-6);
+}
+
+Mat3 makeLosBasis(const Vec3& ray_dir, const Mat3& R_world_cam) {
+    const Vec3 u_r = ray_dir.normalized();
+    Vec3 h = R_world_cam.col(1).cross(u_r);
+    if (h.norm() < 1e-6) h = R_world_cam.col(0).cross(u_r);
+    if (h.norm() < 1e-6) h = Vec3::UnitZ().cross(u_r);
+    if (h.norm() < 1e-6) h = Vec3::UnitX().cross(u_r);
+    const Vec3 u_h = h.normalized();
+    const Vec3 u_v = u_r.cross(u_h);
+    Mat3 U;
+    U.col(0) = u_h;
+    U.col(1) = u_v;
+    U.col(2) = u_r;
+    return U;
+}
 
 struct PoseReading {
     Eigen::Vector4d z = Eigen::Vector4d::Zero();
@@ -298,27 +331,123 @@ Observation GaussianSensor::observeArmorAt(const RobotTruth& truth, double t,
                           any_in_fov || !cfg_.camera.enabled, anno);
     }
 
-    Rng pos_rng(mixKey(cfg_.seed, frame_index, kChPos));
-    const Vec3 noise(pos_rng.gauss() * cfg_.position_sigma.x(),
-                     pos_rng.gauss() * cfg_.position_sigma.y(),
-                     pos_rng.gauss() * cfg_.position_sigma.z());
+    if (cfg_.colored.enabled) {
+        const ColoredNoiseConfig& cn = cfg_.colored;
+        const double dt_nom = nominalDt(cfg_);
 
-    Rng n_rng(mixKey(cfg_.seed, frame_index, kChNormal));
-    const Vec3 delta(n_rng.gauss() * cfg_.normal_sigma,
-                     n_rng.gauss() * cfg_.normal_sigma,
-                     n_rng.gauss() * cfg_.normal_sigma);
-    obs.n = (a.n + delta.cross(a.n)).normalized();
-    obs.R_n = cfg_.normal_sigma * cfg_.normal_sigma;
+        const auto eta_pos = coloredMixVector<3>(cfg_.seed, frame_index, kChColoredPosBase, dt_nom,
+                                                 cn.colored_ratio, cn.corr_time, cn.slow_ratio,
+                                                 cn.slow_corr_time, cn.student_t_dof);
+        const auto eta_ang = coloredMixVector<2>(cfg_.seed, frame_index, kChColoredNormalBase, dt_nom,
+                                                 cn.colored_ratio, cn.corr_time, cn.slow_ratio,
+                                                 cn.slow_corr_time, cn.student_t_dof);
 
-    obs.R_pos = Mat3::Zero();
-    obs.R_pos.diagonal() = cfg_.position_sigma.cwiseProduct(cfg_.position_sigma);
+        Mat3 U_world = Mat3::Identity();
+        double sigma_h = cfg_.position_sigma.x();
+        double sigma_v = cfg_.position_sigma.y();
+        double sigma_r = cfg_.position_sigma.z();
+        double s_d = 1.0;
+        double s_theta = 1.0;
+        double side = 0.0;
 
-    if (obs.in_camera_frame) {
-        const Mat3 R_cw = cfg_.camera.R_world_cam.transpose();
-        obs.p = R_cw * (a.p - cfg_.camera.position) + noise;
-        obs.n = (R_cw * obs.n).normalized();
+        if (cfg_.camera.enabled && best_range > 1e-6) {
+            const Vec3 ray = a.p - cfg_.camera.position;
+            U_world = makeLosBasis(ray, cfg_.camera.R_world_cam);
+
+            const double ref_d = (cn.ref_range > 0.0)
+                                     ? cn.ref_range
+                                     : std::max(1.0, (cfg_.camera.target - cfg_.camera.position).norm());
+            const double lo = std::max(1e-3, cn.range_scale_min);
+            const double hi = std::max(lo, cn.range_scale_max);
+            s_d = std::clamp(best_range / ref_d, lo, hi);
+
+            const double min_cos = std::clamp(cn.min_facing_cos, 0.05, 1.0);
+            const double cos_eff = std::clamp(std::abs(best_facing), min_cos, 1.0);
+            s_theta = std::pow(cos_eff, -std::max(0.0, cn.oblique_power));
+
+            const double sigma0 = std::sqrt(cfg_.position_sigma.squaredNorm() / 3.0);
+            const double k_d = std::max(1.0, cn.depth_ratio);
+            const double aniso_norm = std::sqrt((k_d * k_d + 2.0) / 3.0);
+            const double lat0 = sigma0 / aniso_norm;
+            const double depth0 = k_d * lat0;
+
+            sigma_h = lat0 * s_d;
+            sigma_v = lat0 * s_d;
+            sigma_r = depth0 * s_d * s_d * s_theta;
+
+            // 装甲板相对视线的左右侧倾角，决定深度-偏航误差耦合的符号
+            side = U_world.col(0).dot(a.n);
+        }
+
+        double eh = eta_pos[0];
+        double ev = eta_pos[1];
+        double er = eta_pos[2];
+
+        const double rho_ry =
+            std::clamp(cn.depth_yaw_corr, -0.95, 0.95) * std::tanh(3.0 * side);
+        double e_yaw = rho_ry * er + std::sqrt(std::max(0.0, 1.0 - rho_ry * rho_ry)) * eta_ang[0];
+        double e_pitch = eta_ang[1];
+
+        // 偶发离群脉冲（重尾异常帧：深度与法向受角点误检/歧义影响最剧烈）
+        Rng out_rng(mixKey(cfg_.seed, frame_index, kChColoredOutlier));
+        if (cn.outlier_prob > 0.0 && cn.outlier_scale > 1.0 && out_rng.uniform() < cn.outlier_prob) {
+            const double lat_mul = 1.0 + 0.35 * (cn.outlier_scale - 1.0);
+            eh *= lat_mul;
+            ev *= lat_mul;
+            er *= cn.outlier_scale;
+            e_yaw *= cn.outlier_scale;
+            e_pitch *= lat_mul;
+        }
+
+        const Vec3 noise_world = U_world * Vec3(eh * sigma_h, ev * sigma_v, er * sigma_r);
+        const double sigma_n =
+            cfg_.normal_sigma * s_d * (1.0 + std::max(0.0, cn.normal_oblique_gain) * (s_theta - 1.0));
+
+        const Vec3 up_axis = a.up.norm() > 1e-6 ? a.up.normalized() : Vec3::UnitZ();
+        Vec3 side_axis = up_axis.cross(a.n);
+        if (side_axis.norm() < 1e-6) side_axis = Vec3::UnitX().cross(a.n);
+        side_axis.normalize();
+
+        const Quat q_pert = Quat(Eigen::AngleAxisd(e_yaw * sigma_n, up_axis)) *
+                            Quat(Eigen::AngleAxisd(e_pitch * sigma_n * 0.7, side_axis));
+        obs.n = (q_pert * a.n).normalized();
+        obs.R_n = sigma_n * sigma_n;
+
+        const Mat3 D = Vec3(sigma_h * sigma_h, sigma_v * sigma_v, sigma_r * sigma_r).asDiagonal();
+        if (obs.in_camera_frame) {
+            const Mat3 R_cw = cfg_.camera.R_world_cam.transpose();
+            obs.p = R_cw * (a.p - cfg_.camera.position + noise_world);
+            obs.n = (R_cw * obs.n).normalized();
+            const Mat3 U_cam = R_cw * U_world;
+            obs.R_pos = U_cam * D * U_cam.transpose();
+        } else {
+            obs.p = a.p + noise_world;
+            obs.R_pos = U_world * D * U_world.transpose();
+        }
+        obs.R_pos = 0.5 * (obs.R_pos + obs.R_pos.transpose());
     } else {
-        obs.p = a.p + noise;
+        Rng pos_rng(mixKey(cfg_.seed, frame_index, kChPos));
+        const Vec3 noise(pos_rng.gauss() * cfg_.position_sigma.x(),
+                         pos_rng.gauss() * cfg_.position_sigma.y(),
+                         pos_rng.gauss() * cfg_.position_sigma.z());
+
+        Rng n_rng(mixKey(cfg_.seed, frame_index, kChNormal));
+        const Vec3 delta(n_rng.gauss() * cfg_.normal_sigma,
+                         n_rng.gauss() * cfg_.normal_sigma,
+                         n_rng.gauss() * cfg_.normal_sigma);
+        obs.n = (a.n + delta.cross(a.n)).normalized();
+        obs.R_n = cfg_.normal_sigma * cfg_.normal_sigma;
+
+        obs.R_pos = Mat3::Zero();
+        obs.R_pos.diagonal() = cfg_.position_sigma.cwiseProduct(cfg_.position_sigma);
+
+        if (obs.in_camera_frame) {
+            const Mat3 R_cw = cfg_.camera.R_world_cam.transpose();
+            obs.p = R_cw * (a.p - cfg_.camera.position) + noise;
+            obs.n = (R_cw * obs.n).normalized();
+        } else {
+            obs.p = a.p + noise;
+        }
     }
 
     obs.valid = true;
@@ -380,10 +509,76 @@ Observation GaussianSensor::observePnp(const ArmorTruth& armor, double t, std::u
 
     std::vector<cv::Point2f> pixels;
     cv::projectPoints(obj, rvec_true, tvec_true, K, dist, pixels);
-    Rng rng(mixKey(cfg_.seed, frame_index, kChPnp));
-    for (auto& px : pixels) {
-        px.x += static_cast<float>(rng.gauss() * pnp.pixel_sigma);
-        px.y += static_cast<float>(rng.gauss() * pnp.pixel_sigma);
+    if (pnp.pixel_sigma > 0.0) {
+        if (cfg_.colored.enabled && pixels.size() == 4) {
+            const ColoredNoiseConfig& cn = cfg_.colored;
+            const double dt_nom = nominalDt(cfg_);
+
+            // 投影装甲板在像平面上的宽/高主轴方向（用于灯条光晕膨胀/收缩共模漂移）
+            const auto norm2 = [](double x, double y, double fx, double fy) -> std::pair<double, double> {
+                const double n = std::hypot(x, y);
+                return (n > 1e-6) ? std::pair<double, double>{x / n, y / n}
+                                  : std::pair<double, double>{fx, fy};
+            };
+            const auto [ew_x, ew_y] = norm2(
+                static_cast<double>(pixels[0].x - pixels[1].x + pixels[3].x - pixels[2].x),
+                static_cast<double>(pixels[0].y - pixels[1].y + pixels[3].y - pixels[2].y), 1.0, 0.0);
+            const auto [eh_x, eh_y] = norm2(
+                static_cast<double>(pixels[0].x - pixels[3].x + pixels[1].x - pixels[2].x),
+                static_cast<double>(pixels[0].y - pixels[3].y + pixels[1].y - pixels[2].y), 0.0, 1.0);
+
+            double w_shift = std::clamp(cn.pnp_shift_ratio, 0.0, 0.95);
+            double w_scale = std::clamp(cn.pnp_scale_ratio, 0.0, 0.95);
+            const double common_sq = w_shift * w_shift + w_scale * w_scale;
+            if (common_sq > 0.95) {
+                const double s = std::sqrt(0.95 / common_sq);
+                w_shift *= s;
+                w_scale *= s;
+            }
+            const double w_ind = std::sqrt(std::max(0.0, 1.0 - w_shift * w_shift - w_scale * w_scale));
+
+            const auto ind = coloredMixVector<8>(cfg_.seed, frame_index, kChPnpIndBase, dt_nom,
+                                                 cn.colored_ratio, cn.corr_time, cn.slow_ratio,
+                                                 cn.slow_corr_time, cn.student_t_dof);
+            const auto shift = coloredMixVector<2>(cfg_.seed, frame_index, kChPnpShiftBase, dt_nom,
+                                                   cn.colored_ratio, cn.corr_time, cn.slow_ratio,
+                                                   cn.slow_corr_time, cn.student_t_dof);
+            const auto scale = coloredMixVector<2>(cfg_.seed, frame_index, kChPnpScaleBase, dt_nom,
+                                                   cn.colored_ratio, cn.corr_time, cn.slow_ratio,
+                                                   cn.slow_corr_time, cn.student_t_dof);
+
+            constexpr std::array<double, 4> kSignW = {1.0, -1.0, -1.0, 1.0};
+            constexpr std::array<double, 4> kSignH = {1.0, 1.0, -1.0, -1.0};
+            for (std::size_t i = 0; i < 4; ++i) {
+                const double du = w_ind * ind[2 * i] + w_shift * shift[0] +
+                                  w_scale * (kSignW[i] * scale[0] * ew_x + kSignH[i] * scale[1] * eh_x);
+                const double dv = w_ind * ind[2 * i + 1] + w_shift * shift[1] +
+                                  w_scale * (kSignW[i] * scale[0] * ew_y + kSignH[i] * scale[1] * eh_y);
+                pixels[i].x += static_cast<float>(du * pnp.pixel_sigma);
+                pixels[i].y += static_cast<float>(dv * pnp.pixel_sigma);
+            }
+
+            // 单灯条重尾离群跳变（模拟反光/局部遮挡/灯条断裂导致的角点异常与 IPPE 歧义）
+            Rng out_rng(mixKey(cfg_.seed, frame_index, kChPnpOutlier));
+            if (cn.outlier_prob > 0.0 && cn.outlier_scale > 1.0 && out_rng.uniform() < cn.outlier_prob) {
+                const bool left_bar = out_rng.uniform() < 0.5;
+                const std::array<std::size_t, 2> bar_idx =
+                    left_bar ? std::array<std::size_t, 2>{1, 2} : std::array<std::size_t, 2>{0, 3};
+                const double extra = (cn.outlier_scale - 1.0) * pnp.pixel_sigma;
+                const double bar_du = out_rng.gauss() * extra;
+                const double bar_dv = out_rng.gauss() * extra;
+                for (std::size_t idx : bar_idx) {
+                    pixels[idx].x += static_cast<float>(bar_du + 0.35 * out_rng.gauss() * extra);
+                    pixels[idx].y += static_cast<float>(bar_dv + 0.35 * out_rng.gauss() * extra);
+                }
+            }
+        } else {
+            Rng rng(mixKey(cfg_.seed, frame_index, kChPnp));
+            for (auto& px : pixels) {
+                px.x += static_cast<float>(rng.gauss() * pnp.pixel_sigma);
+                px.y += static_cast<float>(rng.gauss() * pnp.pixel_sigma);
+            }
+        }
     }
     if (pnp.image_width > 0 && pnp.image_height > 0) {
         for (const auto& px : pixels) {
