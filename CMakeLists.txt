@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(basicKF LANGUAGES CXX)
+project(rm_kf_sim LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -85,6 +85,23 @@ target_compile_options(rts_geom PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(sim_contract_test tests/sim_contract_test.cpp)
 target_link_libraries(sim_contract_test PRIVATE sim_core)
 target_compile_options(sim_contract_test PRIVATE -Wall -Wextra -Wpedantic)
+
+set(AUTO_AIM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../auto_aim_" CACHE PATH "Path to auto_aim_ repository")
+if (EXISTS "${AUTO_AIM_DIR}/tasks/auto_aim/imm_filter.hpp")
+    add_executable(imm_sim_runner
+        apps/imm_sim_runner.cpp
+        "${AUTO_AIM_DIR}/tools/extended_kalman_filter.cpp"
+        "${AUTO_AIM_DIR}/tools/math_tools.cpp"
+    )
+    target_include_directories(imm_sim_runner PRIVATE
+        "${AUTO_AIM_DIR}"
+        ${OpenCV_INCLUDE_DIRS}
+    )
+    target_link_libraries(imm_sim_runner PRIVATE sim_core ${YAML_CPP_TARGET} ${OpenCV_LIBS})
+    target_compile_options(imm_sim_runner PRIVATE -Wall -Wextra)
+else()
+    message(WARNING "auto_aim_ not found at ${AUTO_AIM_DIR}; skipping imm_sim_runner target")
+endif()
 
 enable_testing()
 add_test(NAME sim_contract COMMAND sim_contract_test)

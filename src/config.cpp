@@ -129,6 +129,7 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
     // ---- initial ----
     RobotState init;
     init.p = Vec3(0.0, 0.0, 0.18);
+    Vec3 init_vel_world = Vec3::Zero();
     if (const YAML::Node ini = root["initial"]) {
         init.p = getV3(ini, "position", init.p);
 
@@ -140,9 +141,10 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
                   Quat(Eigen::AngleAxisd(roll, Vec3::UnitX())))
                      .normalized();
 
-        // 速度沿车体 +x：把给的 world 速度投影到车头上
-        const Vec3 vel = getV3(ini, "velocity", Vec3::Zero());
-        init.speed = std::max(0.0, vel.dot(init.q * Vec3(1.0, 0.0, 0.0)));
+        // 速度沿车体 +x：把给的 world 速度投影到车头上（omni 模式下后续会保留完整世界系速度）
+        init_vel_world = getV3(ini, "velocity", Vec3::Zero());
+        init.speed = std::max(0.0, init_vel_world.dot(init.q * Vec3(1.0, 0.0, 0.0)));
+        init.v = init.speed * (init.q * Vec3(1.0, 0.0, 0.0));
 
         init.omega = getV3(ini, "omega", Vec3::Zero());
         init.spin_phase = getD(ini, "spin_phase", 0.0);
@@ -151,7 +153,13 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
     setup.initial = init;
 
     // ---- sim ----
-    if (root["sim"]) setup.min_dt = getD(root["sim"], "min_dt", setup.min_dt);
+    if (root["sim"]) {
+        const YAML::Node s = root["sim"];
+        setup.min_dt = getD(s, "min_dt", setup.min_dt);
+        setup.duration = getD(s, "duration", setup.duration);
+        setup.eval_start = getD(s, "eval_start", setup.eval_start);
+        setup.description = getS(s, "description", setup.description);
+    }
     if (!(setup.min_dt > 0.0)) fail("sim.min_dt 必须 > 0");
 
     // ---- 控制来源：preset / plan / random ----
@@ -176,6 +184,7 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
         std::vector<Control> plan;
         const YAML::Node list = root["plan"];
         if (!list.IsSequence()) fail("plan 必须是列表");
+        bool has_omni = false;
         for (std::size_t i = 0; i < list.size(); ++i) {
             const YAML::Node seg = list[i];
             if (!seg.IsMap()) fail("plan[" + std::to_string(i) + "] 必须是 map");
@@ -186,8 +195,21 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
             c.angular_rate = getAngularRate(seg);
             c.spin_rate = getD(seg, "spin_rate", c.spin_rate);
             c.duration = getD(seg, "duration", c.duration);
+            c.omni = getB(seg, "omni", c.omni);
+            c.stop_velocity = getB(seg, "stop_velocity", c.stop_velocity);
+            if (seg["world_accel"]) {
+                c.world_accel = getV3(seg, "world_accel", c.world_accel);
+                c.omni = true;
+            }
+            if (c.stop_velocity) c.omni = true;
+            if (c.omni) has_omni = true;
             if (!(c.duration > 0.0)) fail("plan[" + std::to_string(i) + "].duration 必须 > 0");
             plan.push_back(c);
+        }
+        if (has_omni) {
+            setup.initial.v = init_vel_world;
+            setup.initial.speed = init_vel_world.norm();
+            init = setup.initial;
         }
         const bool loop = getB(root, "loop", false);
         if (loop) {
@@ -288,6 +310,8 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
             sensor.pnp.k3 = getD(pnp, "k3", sensor.pnp.k3);
             sensor.pnp.armor_width = getD(pnp, "armor_width", sensor.pnp.armor_width);
             sensor.pnp.armor_height = getD(pnp, "armor_height", sensor.pnp.armor_height);
+            sensor.pnp.armor_pitch_deg = getD(pnp, "armor_pitch_deg", sensor.pnp.armor_pitch_deg);
+            sensor.pnp.optimize_yaw = getB(pnp, "optimize_yaw", sensor.pnp.optimize_yaw);
             sensor.pnp.image_width = getI(pnp, "image_width", sensor.pnp.image_width);
             sensor.pnp.image_height = getI(pnp, "image_height", sensor.pnp.image_height);
         }

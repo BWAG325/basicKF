@@ -857,6 +857,93 @@ void testColoredPnpPixelMode() {
     check(acf1 > 0.35, "有色像素 PnP 测距误差应有显著正自相关（acf1=" + std::to_string(acf1) + "）");
 }
 
+void testOmniMotion() {
+    std::vector<sim::Control> plan;
+    {
+        sim::Control c;
+        c.omni = true;
+        c.world_accel = sim::Vec3(0.0, 4.0, 0.0);
+        c.spin_rate = 5.0;
+        c.duration = 0.5;
+        plan.push_back(c);
+    }
+    {
+        sim::Control c;
+        c.omni = true;
+        c.world_accel = sim::Vec3(0.0, -4.0, 0.0);
+        c.spin_rate = 5.0;
+        c.duration = 1.0;  // 0.5s 刹停，后 0.5s 反向加速到 -2.0 m/s
+        plan.push_back(c);
+    }
+    {
+        sim::Control c;
+        c.omni = true;
+        c.stop_velocity = true;
+        c.spin_rate = 5.0;
+        c.duration = 0.25;
+        plan.push_back(c);
+    }
+
+    sim::Simulator sim(makeGeom(), makeState(), std::make_unique<sim::PlanController>(plan), 0.001);
+    sim.advanceTo(0.5);
+    checkNear(sim.state().v.y(), 2.0, 1e-9, "omni 正向加速: vy = 2.0");
+    checkNear(sim.state().p.y(), 0.5, 1e-9, "omni 正向加速: py = 0.5");
+    checkNear(sim.state().a.y(), 4.0, 1e-9, "omni 正向加速: ay = 4.0");
+    checkNear(sim.state().spin_phase, 2.5, 1e-9, "omni 小陀螺: phase = 2.5");
+
+    sim.advanceTo(1.5);
+    checkNear(sim.state().v.y(), -2.0, 1e-9, "omni 过零反向加速: vy = -2.0");
+    checkNear(sim.state().p.y(), 0.5, 1e-9, "omni 过零反向加速: 对称回到 py = 0.5");
+    checkNear(sim.state().a.y(), -4.0, 1e-9, "omni 过零反向加速: ay = -4.0");
+
+    sim.advanceTo(1.75);
+    checkNear(sim.state().v.norm(), 0.0, 1e-9, "omni stop_velocity: v = 0");
+    checkNear(sim.state().a.norm(), 0.0, 1e-9, "omni stop_velocity: a = 0");
+    checkNear(sim.state().p.y(), 0.5, 1e-9, "omni stop_velocity: 位置保持 0.5");
+    checkNear(sim.state().spin_phase, 8.75, 1e-9, "omni stop_velocity: 小陀螺仍持续自转");
+}
+
+void testPnpPitchAndOptimizeYaw() {
+    sim::RobotState init;
+    init.p = sim::Vec3(4.5, 0.0, 0.2);
+    init.q = sim::Quat(Eigen::AngleAxisd(0.35, sim::Vec3::UnitZ()));
+
+    sim::Simulator sim(makeGeom(), init, nullptr, 0.001);
+    const sim::RobotTruth truth = sim.truth();
+
+    sim::SensorConfig cfg;
+    cfg.camera.enabled = true;
+    cfg.camera.position = sim::Vec3::Zero();
+    cfg.camera.target = sim::Vec3(4.5, 0.0, 0.2);
+    cfg.camera.fov_half_deg = 65.0;
+    cfg.pnp.enabled = true;
+    cfg.pnp.pixel_sigma = 0.0;
+    cfg.pnp.fx = 2366.5332865;
+    cfg.pnp.fy = 2363.3474547;
+    cfg.pnp.cx = 745.1877159;
+    cfg.pnp.cy = 550.4481598;
+    cfg.pnp.k1 = 0.0;
+    cfg.pnp.k2 = 0.0;
+    cfg.pnp.p1 = 0.0;
+    cfg.pnp.p2 = 0.0;
+    cfg.pnp.k3 = 0.0;
+    cfg.pnp.armor_width = 0.135;
+    cfg.pnp.armor_height = 0.055;
+    cfg.pnp.armor_pitch_deg = 15.0;
+    cfg.pnp.optimize_yaw = true;
+
+    const sim::GaussianSensor sensor(cfg);
+    sim::ObservationTruth anno;
+    const sim::Observation obs = sensor.observeAt(truth, 0.0, 0, &anno);
+    check(obs.valid && obs.has_ypd_cov, "15度装甲板 PnP + optimize_yaw 应有效");
+    const auto& armor = truth.armors[static_cast<std::size_t>(anno.armor_index)];
+    checkNear((obs.p - armor.p).norm(), 0.0, 1e-4, "无噪 PnP 位置误差应 < 1e-4 m");
+    const double obs_in_yaw = std::atan2(-obs.n.y(), -obs.n.x());
+    const double true_in_yaw = std::atan2(-armor.n.y(), -armor.n.x());
+    const double dyaw = std::abs(sim::wrapPi(obs_in_yaw - true_in_yaw));
+    check(dyaw < 1.1 * sim::kPi / 180.0, "optimize_yaw 朝向角误差应 < 1.1 deg");
+}
+
 }  // namespace
 
 int main() {
@@ -889,6 +976,8 @@ int main() {
     testColoredNoiseTemporalAndOrder();
     testColoredNoisePnpGeometry();
     testColoredPnpPixelMode();
+    testOmniMotion();
+    testPnpPitchAndOptimizeYaw();
     testAllSimConfigs();
 
     if (g_fail == 0) {

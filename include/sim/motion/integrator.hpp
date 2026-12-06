@@ -48,6 +48,28 @@ inline Quat rotateBody(const Quat& q, const Vec3& w, double dt) {
 inline void integrate(RobotState& s, const Control& c, double h) {
     if (!(h > 0.0)) return;
 
+    if (c.omni) {
+        const Quat q1 = detail::rotateBody(s.q, c.angular_rate, h);
+        if (c.stop_velocity) {
+            s.v.setZero();
+            s.a.setZero();
+            s.speed = 0.0;
+            s.accel = 0.0;
+        } else {
+            s.p += s.v * h + 0.5 * c.world_accel * h * h;
+            s.v += c.world_accel * h;
+            s.a = c.world_accel;
+            s.speed = s.v.norm();
+            s.accel = c.world_accel.norm();
+        }
+        s.q = q1;
+        s.omega = c.angular_rate;
+        s.spin_phase += c.spin_rate * h;
+        s.spin_rate = c.spin_rate;
+        s.t += h;
+        return;
+    }
+
     const double s0 = s.speed;
     const double a0 = c.accel;
     const double j = c.jerk;

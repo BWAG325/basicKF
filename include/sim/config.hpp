@@ -15,7 +15,10 @@ struct SimSetup {
     RobotState initial;
     std::unique_ptr<IController> controller;  ///< preset / plan / random，可为空（零控制）
     SensorConfig sensor;
-    double min_dt = 0.001;  ///< 积分步长上限
+    double min_dt = 0.001;     ///< 积分步长上限
+    double duration = 0.0;     ///< 推荐仿真总时长 [s]（<=0 表示由调用方决定）
+    double eval_start = 0.0;   ///< 推荐统计起始时刻 / 预热时长 [s]
+    std::string description;   ///< 场景说明（供可视化展示）
 };
 
 /// 从 YAML 装配「几何 + 初值 + 控制来源 + 传感器」。失败抛 std::runtime_error。

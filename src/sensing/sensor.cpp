@@ -153,6 +153,74 @@ Eigen::Matrix4d poseToYpdCov(const std::vector<cv::Point3f>& obj, const cv::Vec3
     }
     return R;
 }
+
+double optimizeArmorYaw(const Vec3& p_world, const std::vector<cv::Point2f>& pixels,
+                        const Mat3& R_wc, const Vec3& eye, const std::vector<cv::Point3f>& obj,
+                        const PnpConfig& pnp, const cv::Mat& K, const cv::Mat& dist,
+                        double init_inward_yaw) {
+    const Vec3 ps = R_wc.transpose() * (p_world - eye);
+    const Vec3 t_cv(-ps.x(), -ps.y(), ps.z());
+    if (t_cv.z() < 0.05) return init_inward_yaw;
+
+    const double los_yaw = std::atan2(p_world.y() - eye.y(), p_world.x() - eye.x());
+    const double pitch_rad = pnp.armor_pitch_deg * kPi / 180.0;
+    const Mat3 R_pitch = Eigen::AngleAxisd(-pitch_rad, Vec3::UnitY()).toRotationMatrix();
+    const bool no_dist = (std::abs(pnp.k1) < 1e-12 && std::abs(pnp.k2) < 1e-12 &&
+                          std::abs(pnp.p1) < 1e-12 && std::abs(pnp.p2) < 1e-12 &&
+                          std::abs(pnp.k3) < 1e-12);
+
+    std::array<Vec3, 4> obj_eig;
+    for (int k = 0; k < 4; ++k) {
+        obj_eig[static_cast<std::size_t>(k)] = Vec3(obj[static_cast<std::size_t>(k)].x,
+                                                    obj[static_cast<std::size_t>(k)].y,
+                                                    obj[static_cast<std::size_t>(k)].z);
+    }
+
+    double min_err = 1e18;
+    double best_yaw = init_inward_yaw;
+    constexpr int kHalfRangeDeg = 70;
+    const cv::Vec3d tvec(t_cv.x(), t_cv.y(), t_cv.z());
+    std::vector<cv::Point2f> proj_cv;
+
+    for (int deg = -kHalfRangeDeg; deg <= kHalfRangeDeg; ++deg) {
+        const double y_in = wrapToPi(los_yaw + static_cast<double>(deg) * kPi / 180.0);
+        const double y_out = wrapToPi(y_in + kPi);
+        const Mat3 R_aw = Eigen::AngleAxisd(y_out, Vec3::UnitZ()).toRotationMatrix() * R_pitch;
+        Mat3 R_ac = R_wc.transpose() * R_aw;
+        R_ac.row(0) *= -1.0;
+        R_ac.row(1) *= -1.0;
+
+        double err = 0.0;
+        if (no_dist) {
+            for (int k = 0; k < 4; ++k) {
+                const Vec3 pc = R_ac * obj_eig[static_cast<std::size_t>(k)] + t_cv;
+                const double inv_z = 1.0 / std::max(1e-3, pc.z());
+                const double u = pnp.fx * pc.x() * inv_z + pnp.cx;
+                const double v = pnp.fy * pc.y() * inv_z + pnp.cy;
+                err += std::hypot(static_cast<double>(pixels[static_cast<std::size_t>(k)].x) - u,
+                                  static_cast<double>(pixels[static_cast<std::size_t>(k)].y) - v);
+            }
+        } else {
+            cv::Mat Rcv(3, 3, CV_64F);
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) Rcv.at<double>(r, c) = R_ac(r, c);
+            }
+            cv::Vec3d rvec;
+            cv::Rodrigues(Rcv, rvec);
+            cv::projectPoints(obj, rvec, tvec, K, dist, proj_cv);
+            for (int k = 0; k < 4; ++k) {
+                const auto ks = static_cast<std::size_t>(k);
+                err += std::hypot(static_cast<double>(pixels[ks].x - proj_cv[ks].x),
+                                  static_cast<double>(pixels[ks].y - proj_cv[ks].y));
+            }
+        }
+        if (err < min_err) {
+            min_err = err;
+            best_yaw = y_in;
+        }
+    }
+    return best_yaw;
+}
 }  // namespace
 
 Mat3 lookAtRotation(const Vec3& eye, const Vec3& target) {
@@ -484,7 +552,11 @@ Observation GaussianSensor::observePnp(const ArmorTruth& armor, double t, std::u
 
     const Mat3 R_wc = cfg_.camera.R_world_cam;
     const Vec3 eye = cfg_.camera.position;
-    const Mat3 R_aw = armor.q.toRotationMatrix();
+    const double pitch_rad = pnp.armor_pitch_deg * kPi / 180.0;
+    const Mat3 R_aw = (std::abs(pitch_rad) > 1e-9)
+                          ? (armor.q.toRotationMatrix() *
+                             Eigen::AngleAxisd(-pitch_rad, Vec3::UnitY()).toRotationMatrix())
+                          : armor.q.toRotationMatrix();
     Mat3 R_ac = R_wc.transpose() * R_aw;
     R_ac.row(0) *= -1.0;
     R_ac.row(1) *= -1.0;
@@ -632,6 +704,14 @@ Observation GaussianSensor::observePnp(const ArmorTruth& armor, double t, std::u
     const Cand& chosen = cands[static_cast<std::size_t>(best)];
     obs.p = chosen.reading.p;
     obs.n = chosen.reading.n;
+    if (pnp.optimize_yaw) {
+        const double opt_yaw =
+            optimizeArmorYaw(obs.p, pixels, R_wc, eye, obj, pnp, K, dist, chosen.reading.z[3]);
+        const double pitch_rad_opt = pnp.armor_pitch_deg * kPi / 180.0;
+        obs.n = Vec3(-std::cos(opt_yaw) * std::cos(pitch_rad_opt),
+                     -std::sin(opt_yaw) * std::cos(pitch_rad_opt), std::sin(pitch_rad_opt))
+                    .normalized();
+    }
     obs.valid = true;
     obs.reason = InvalidReason::None;
     obs.R_n = 0.0;

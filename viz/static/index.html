@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>RM KF Sim · IMM 仿真与实时调参实验室</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="sidebar">
+  <h1>RM KF Sim <span class="badge">IMM 调参实验室</span></h1>
+
+  <div class="sec-title">仿真场景与预设</div>
+  <select id="sim"></select>
+  <div id="scenario-meta" class="meta-hint">加载场景中...</div>
+  <div class="presets">
+    <button onclick="applyPreset('new_std')" class="primary">新版 standard3 (2模型)</button>
+    <button onclick="applyPreset('three_model')">3模型 (CV+CA+Agile)</button>
+    <button onclick="applyPreset('robust_dist')">稳健测距 (r_dist=0.2)</button>
+    <button onclick="applyPreset('safe_car')">实车首测保守</button>
+  </div>
+
+  <div class="sec-title">IMM 核心参数 (CV + Singer-CA [+ Agile])</div>
+  <div id="sliders-imm"></div>
+
+  <div class="sec-title">物理量级观测噪声 R &amp; 基线</div>
+  <div class="row-inline">
+    <label><input type="checkbox" id="use_lik_r"> 启用 R_lik 解耦 (use_lik_r)</label>
+    <span id="status" class="status-ok">就绪</span>
+  </div>
+  <div id="sliders-r"></div>
+
+  <div class="sec-title">仿真传感器 &amp; 提前量</div>
+  <div class="ctrl">
+    <div class="ctrl-head"><span>观测模式 (sensor_mode)</span></div>
+    <select id="sensor_mode">
+      <option value="auto">遵循 YAML 默认</option>
+      <option value="pnp">强制 PnP 4角点投影</option>
+      <option value="gaussian">强制 3D 高斯观测</option>
+    </select>
+  </div>
+  <div class="row-inline">
+    <label><input type="checkbox" id="colored_noise" checked> 有色重尾噪声</label>
+    <label><input type="checkbox" id="optimize_yaw" checked> PnP Yaw 网格精修</label>
+  </div>
+  <div id="sliders-sim"></div>
+
+  <div class="sec-title yaml-head">
+    <span>可直接复制的 YAML (auto_aim_)</span>
+    <button onclick="copyYaml()" class="btn-mini">复制</button>
+  </div>
+  <div id="yaml-out" class="yaml-box"></div>
+</div>
+
+<div class="main">
+  <div class="metrics">
+    <div class="card">
+      <div class="card-label">机动段速度拟合 RMSE (<span id="lbl-axis-v">v</span>)</div>
+      <div class="card-val" id="m-v">--</div>
+      <div class="card-sub" id="m-v-sub">vs 基线 CV</div>
+    </div>
+    <div class="card">
+      <div class="card-label">机动段主轴超前误差 RMSE</div>
+      <div class="card-val" id="m-e">--</div>
+      <div class="card-sub" id="m-e-sub">vs 基线 CV</div>
+    </div>
+    <div class="card">
+      <div class="card-label">稳态/匀速段超前误差 RMSE</div>
+      <div class="card-val" id="m-st">--</div>
+      <div class="card-sub" id="m-st-sub">vs 基线 CV</div>
+    </div>
+    <div class="card">
+      <div class="card-label">全时段 3D 超前误差 RMSE</div>
+      <div class="card-val" id="m-all3d">--</div>
+      <div class="card-sub" id="m-all3d-sub">vs 基线 CV</div>
+    </div>
+  </div>
+
+  <div class="zoom-bar">
+    <span>滚轮缩放时间轴 · 左键拖拽平移 · 悬停查看实时数值</span>
+    <button onclick="resetZoom()" class="btn-mini">重置缩放</button>
+    <span class="sep">|</span>
+    <span>显示轴:</span>
+    <button id="btn-ax-auto" class="btn-mini active" onclick="setAxisMode('auto')">自动</button>
+    <button id="btn-ax-x" class="btn-mini" onclick="setAxisMode('x')">X</button>
+    <button id="btn-ax-y" class="btn-mini" onclick="setAxisMode('y')">Y</button>
+    <span class="sep">|</span>
+    <span>误差:</span>
+    <button id="btn-err-axis" class="btn-mini active" onclick="setErrMode('axis')">主轴</button>
+    <button id="btn-err-3d" class="btn-mini" onclick="setErrMode('3d')">3D</button>
+    <span class="readout" id="hover-readout">悬停任意图表查看各曲线数值</span>
+  </div>
+
+  <div class="chart-box">
+    <div class="chart-header">
+      <div class="title-group">
+        <span>1. 2D 平面轨迹鸟瞰图 (X-Y Top-Down, m)</span>
+        <button id="btn-xy-now" class="btn-mini active" onclick="setXyMode('now')">当前滤波轨迹</button>
+        <button id="btn-xy-lead" class="btn-mini" onclick="setXyMode('lead')">超前预测轨迹</button>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:#f8fafc"></span>真值</span>
+        <span class="leg-item"><span class="swatch" style="background:#64748b"></span>观测</span>
+        <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>基线纯 CV</span>
+        <span class="leg-item"><span class="swatch" style="background:#f43f5e"></span>新版 IMM</span>
+      </div>
+    </div>
+    <div class="canvas-wrap tall"><canvas id="c-xy"></canvas></div>
+  </div>
+
+  <div class="chart-box">
+    <div class="chart-header">
+      <div class="title-group">
+        <span id="pos-title">2. 位置跟踪曲线 (m)</span>
+        <button id="btn-pos-lead" class="btn-mini active" onclick="setPosMode('lead')">state_at 超前预测 vs 未来真值</button>
+        <button id="btn-pos-now" class="btn-mini" onclick="setPosMode('now')">当前滤波位置 vs 观测</button>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:#f8fafc"></span>真值</span>
+        <span class="leg-item"><span class="swatch" style="background:#64748b"></span>观测</span>
+        <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>基线纯 CV</span>
+        <span class="leg-item"><span class="swatch" style="background:#f43f5e"></span>新版 IMM</span>
+      </div>
+    </div>
+    <div class="canvas-wrap tall"><canvas id="c-pos"></canvas></div>
+  </div>
+
+  <div class="chart-box">
+    <div class="chart-header">
+      <span id="vel-title">3. 速度转折拟合 (m/s)</span>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:#f8fafc"></span>真值速度</span>
+        <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>基线纯 CV</span>
+        <span class="leg-item"><span class="swatch" style="background:#f43f5e"></span>IMM 融合速度</span>
+        <span class="leg-item"><span class="swatch" style="background:rgba(245,158,11,0.35);height:10px;"></span>机动加速区间</span>
+      </div>
+    </div>
+    <div class="canvas-wrap tall"><canvas id="c-vel"></canvas></div>
+  </div>
+
+  <div class="chart-box">
+    <div class="chart-header">
+      <span id="err-title">4. 120ms 超前位置预测误差 (cm)</span>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:#38bdf8"></span>基线纯 CV</span>
+        <span class="leg-item"><span class="swatch" style="background:#f43f5e"></span>IMM 预测误差</span>
+      </div>
+    </div>
+    <div class="canvas-wrap"><canvas id="c-err"></canvas></div>
+  </div>
+
+  <div class="chart-box">
+    <div class="chart-header">
+      <span id="acc-title">5. 加速度响应 a (m/s²) 与模式概率 μ</span>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:#94a3b8"></span>真值 a</span>
+        <span class="leg-item"><span class="swatch" style="background:#fb923c"></span>IMM 输出 a</span>
+        <span class="leg-item"><span class="swatch" style="background:#2dd4bf"></span>CA 分支原始 a</span>
+        <span class="leg-item"><span class="swatch" style="background:#a78bfa"></span>μ_ca (机动总权重)</span>
+        <span class="leg-item" id="leg-mu-agile" style="display:none;"><span class="swatch" style="background:#eab308"></span>μ_agile</span>
+      </div>
+    </div>
+    <div class="canvas-wrap"><canvas id="c-acc"></canvas></div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

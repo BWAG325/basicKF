@@ -1,6 +1,6 @@
 # Prerequisites
 *.d
-*.html
+build/**/*.html
 
 # Compiled Object files
 *.slo

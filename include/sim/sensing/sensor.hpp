@@ -39,6 +39,8 @@ struct PnpConfig {
     double k3 = 0.0;
     double armor_width = 0.135;   ///< 与 SMALL_ARMOR_WIDTH 一致
     double armor_height = 0.056;  ///< 与 LIGHTBAR_LENGTH 一致
+    double armor_pitch_deg = 0.0; ///< 装甲板仰角 [deg]（标准 RM 装甲板 15°，默认 0 兼容旧配置）
+    bool optimize_yaw = false;    ///< true 时用 1° 网格最小化 4 角点重投影误差优化 armor yaw
     int image_width = 0;          ///< >0 时，任一角点出画幅就判这帧不可见
     int image_height = 0;
 };

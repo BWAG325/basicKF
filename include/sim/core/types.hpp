@@ -43,6 +43,9 @@ struct Control {
     Vec3 angular_rate = Vec3::Zero();
     double spin_rate = 0.0;
     double duration = 1.0;
+    bool omni = false;                ///< true: 全向底盘模式（世界系加速度，允许直接反向）
+    Vec3 world_accel = Vec3::Zero();  ///< omni 模式下的世界系加速度 [m/s²]
+    bool stop_velocity = false;       ///< omni 模式下本段强制刹停（v=0, a=0）
 };
 
 // ---------------------------------------------------------------------------

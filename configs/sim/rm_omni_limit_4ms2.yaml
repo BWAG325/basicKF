@@ -1,0 +1,94 @@
+# 全向底盘极限工况：极限急启急停（4.0 m/s²，0.8s 脉冲，峰值 3.2 m/s）
+sim:
+  min_dt: 0.001
+  duration: 9.5
+  eval_start: 4.6
+  description: "极限急启急停 (4.0 m/s², 0.8s 脉冲, 峰值 3.2 m/s)"
+
+robot:
+  armors: 4
+  armor_radius: 0.22
+  armor_dz: 0.0
+  armor_width: 0.135
+  armor_height: 0.055
+  body_radius: 0.30
+
+initial:
+  position: [4.5, 0.0, 0.2]
+  velocity: [0.0, 0.0, 0.0]
+  yaw: 0.0
+  pitch: 0.0
+  roll: 0.0
+  spin_phase: 0.0
+
+plan:
+  # Cycle 1 (0 ~ 4.6s)
+  - {duration: 0.5, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+  # Cycle 2 (4.6 ~ 9.2s)
+  - {duration: 0.5, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+  # Cycle 3 (9.2 ~ 13.8s, covers duration + lead)
+  - {duration: 0.5, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, stop_velocity: true}
+  - {duration: 0.8, omni: true, world_accel: [0.0, -4.0, 0.0]}
+  - {duration: 0.3, omni: true, world_accel: [0.0, 0.0, 0.0]}
+  - {duration: 0.8, omni: true, world_accel: [0.0, 4.0, 0.0]}
+
+sensor:
+  schedule:
+    t0: 0.0
+    interval: 0.0125
+    jitter: 0.0
+  seed: 42
+  dropout: 0.0
+  max_range: 40.0
+  facing_min_cos: 0.2
+  camera:
+    enabled: true
+    position: [0.0, 0.0, 0.0]
+    target: [4.5, 0.0, 0.2]
+    fov_half_deg: 65.0
+    output_in_camera_frame: false
+  pnp:
+    enabled: true
+    pixel_sigma: 1.5
+    fx: 2366.5332865
+    fy: 2363.3474547
+    cx: 745.1877159
+    cy: 550.4481598
+    k1: 0.0
+    k2: 0.0
+    p1: 0.0
+    p2: 0.0
+    k3: 0.0
+    armor_width: 0.135
+    armor_height: 0.055
+    armor_pitch_deg: 15.0
+    optimize_yaw: true
+  colored_noise:
+    enabled: true
+    colored_ratio: 0.82
+    corr_time: 0.20
+    slow_ratio: 0.35
+    slow_corr_time: 1.50
+    student_t_dof: 5.0
+    outlier_prob: 0.02
+    outlier_scale: 3.5
+    pnp_shift_ratio: 0.45
+    pnp_scale_ratio: 0.55
