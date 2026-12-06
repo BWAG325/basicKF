@@ -40,6 +40,7 @@ RobotTruth Simulator::advanceTo(double t_end) {
 
         Control local = current_;
         local.accel = current_.accel + current_.jerk * segment_time_;  // 段内加速度演化
+        local.world_accel = current_.world_accel + current_.world_jerk * segment_time_;
 
         integrate(state_, local, h);
         remain_ -= h;
@@ -57,6 +58,7 @@ RobotTruth Simulator::step(double dt, const Control& ctrl) {
         const double h = std::min(left, min_dt_);
         Control local = ctrl;
         local.accel = ctrl.accel + ctrl.jerk * local_t;
+        local.world_accel = ctrl.world_accel + ctrl.world_jerk * local_t;
         integrate(state_, local, h);
         left -= h;
         local_t += h;

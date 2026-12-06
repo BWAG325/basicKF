@@ -32,6 +32,8 @@ let viewT0 = null, viewT1 = null;
 let hoverT = null;
 let dragState = null;
 let lastData = null;
+let editorMode = false;
+let editor = null;
 
 function setPosMode(mode) {
   posMode = mode;
@@ -90,7 +92,13 @@ buildSliders('imm', 'sliders-imm');
 buildSliders('r', 'sliders-r');
 buildSliders('sim', 'sliders-sim');
 
-document.getElementById('sim').addEventListener('change', () => { viewT0 = null; viewT1 = null; scheduleRun(); });
+document.getElementById('sim').addEventListener('change', () => {
+  if (editorMode) setEditorMode(false, false);
+  updateCustomButtons();
+  viewT0 = null;
+  viewT1 = null;
+  scheduleRun();
+});
 document.getElementById('sensor_mode').addEventListener('change', scheduleRun);
 document.getElementById('colored_noise').addEventListener('change', scheduleRun);
 document.getElementById('optimize_yaw').addEventListener('change', scheduleRun);
@@ -175,13 +183,8 @@ function scheduleRun() {
   timer = setTimeout(runSim, 25);
 }
 
-async function runSim() {
-  const simEl = document.getElementById('sim');
-  if (!simEl.value) return;
-  const st = document.getElementById('status');
-  st.textContent = '计算中...'; st.style.color = '#f59e0b';
-  const qs = new URLSearchParams({
-    sim: simEl.value,
+function collectFilterAndSensorParams() {
+  return {
     sensor_mode: document.getElementById('sensor_mode').value,
     r_yaw: Math.pow(10, state.r_yaw),
     r_dist_base: Math.pow(10, state.r_dist_base),
@@ -202,9 +205,37 @@ async function runSim() {
     use_lik_r: document.getElementById('use_lik_r').checked ? '1' : '0',
     colored_noise: document.getElementById('colored_noise').checked ? '1' : '0',
     optimize_yaw: document.getElementById('optimize_yaw').checked ? '1' : '0',
-  });
+  };
+}
+
+async function runSim() {
+  const simEl = document.getElementById('sim');
+  if (!editorMode && !simEl.value) return;
+  const st = document.getElementById('status');
+  st.textContent = '计算中...'; st.style.color = '#f59e0b';
+  const params = collectFilterAndSensorParams();
+
   const t0 = performance.now();
-  const resp = await fetch('/api/run?' + qs.toString());
+  let resp;
+  if (editorMode && editor) {
+    resp = await fetch('/api/run_custom', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trajectory: editor.getPayload(),
+        sensor: {
+          pixel_sigma: state.pixel_sigma,
+          colored_noise: document.getElementById('colored_noise').checked,
+          optimize_yaw: document.getElementById('optimize_yaw').checked,
+        },
+        params,
+      }),
+    });
+  } else {
+    const qs = new URLSearchParams({ sim: simEl.value, ...params });
+    resp = await fetch('/api/run?' + qs.toString());
+  }
+
   const data = await resp.json();
   if (data.error) {
     st.textContent = '失败'; st.style.color = '#f43f5e';
@@ -220,7 +251,8 @@ async function runSim() {
   st.textContent = `完成 (${ms}ms)`; st.style.color = '#10b981';
   const meta = lastData.meta;
   document.getElementById('scenario-meta').textContent =
-    `${meta.pnp_enabled ? 'PnP' : '3D高斯'} · ${meta.colored_noise ? '有色重尾' : '白噪声'} · 主轴:${meta.primary_axis.toUpperCase()} · 帧数:${meta.valid_frames}/${meta.total_frames}`;
+    `${editorMode ? '[在线编辑] ' : ''}${meta.pnp_enabled ? 'PnP' : '3D高斯'} · ${meta.colored_noise ? '有色重尾' : '白噪声'} · 主轴:${meta.primary_axis.toUpperCase()} · 帧数:${meta.valid_frames}/${meta.total_frames}`;
+  if (editor) editor.setSimOverlay(lastData);
   renderAll(lastData);
 }
 
@@ -620,10 +652,9 @@ function renderAll(d) {
   ], aMin, aMax, rightList);
 }
 
-async function initScenarios() {
-  const resp = await fetch('/api/scenarios');
-  const data = await resp.json();
+function populateScenarioSelect(data, selectId = null) {
   const sel = document.getElementById('sim');
+  const prev = selectId || sel.value || 'configs/sim/rm_omni_cruise_burst.yaml';
   sel.innerHTML = '';
   data.groups.forEach(g => {
     const og = document.createElement('optgroup');
@@ -632,14 +663,120 @@ async function initScenarios() {
       const opt = document.createElement('option');
       opt.value = item.id;
       opt.textContent = item.label;
-      if (item.id === 'configs/sim/rm_omni_cruise_burst.yaml') opt.selected = true;
+      if (item.id === prev) opt.selected = true;
       og.appendChild(opt);
     });
     sel.appendChild(og);
   });
+  updateCustomButtons();
+}
+
+function updateCustomButtons() {
+  const val = document.getElementById('sim').value || '';
+  const isCustom = val.startsWith('configs/sim/rm_custom_');
+  document.getElementById('btn-load-custom').style.display = isCustom ? 'inline-block' : 'none';
+  document.getElementById('btn-del-custom').style.display = isCustom ? 'inline-block' : 'none';
+}
+
+function setEditorMode(on, triggerRun = true) {
+  editorMode = on;
+  const panel = document.getElementById('editor-panel');
+  const btn = document.getElementById('btn-toggle-editor');
+  panel.style.display = on ? 'block' : 'none';
+  btn.textContent = on ? '退出轨迹编辑' : '✏️ 在线编辑轨迹';
+  btn.classList.toggle('active', on);
+  if (on && editor) {
+    requestAnimationFrame(() => editor.render());
+  }
+  if (triggerRun) {
+    viewT0 = null;
+    viewT1 = null;
+    runSim();
+  }
+}
+
+function toggleEditorMode() {
+  setEditorMode(!editorMode, true);
+}
+
+async function loadSelectedCustom() {
+  const simId = document.getElementById('sim').value;
+  if (!simId) return;
+  const resp = await fetch('/api/scenario_data?sim=' + encodeURIComponent(simId));
+  const data = await resp.json();
+  if (!data.ok || !data.editable) {
+    document.getElementById('scenario-meta').textContent = data.error || '当前工况不可编辑';
+    return;
+  }
+  editor.loadFromScenarioData(data);
+  setEditorMode(true, true);
+}
+
+async function saveCustomScenario() {
+  if (!editor) return;
+  const nameInput = document.getElementById('ed-save-name');
+  const name = (nameInput.value || '').trim();
+  const resp = await fetch('/api/save_scenario', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name,
+      trajectory: editor.getPayload(),
+      sensor: {
+        pixel_sigma: state.pixel_sigma,
+        colored_noise: document.getElementById('colored_noise').checked,
+        optimize_yaw: document.getElementById('optimize_yaw').checked,
+      },
+    }),
+  });
+  const res = await resp.json();
+  if (!res.ok) {
+    document.getElementById('scenario-meta').textContent = '保存失败: ' + (res.error || '未知错误');
+    return;
+  }
+  populateScenarioSelect(res.scenarios, res.id);
+  document.getElementById('scenario-meta').textContent = `已保存自定义工况: ${res.id}`;
+}
+
+async function deleteSelectedCustom() {
+  const simId = document.getElementById('sim').value;
+  if (!simId.startsWith('configs/sim/rm_custom_')) return;
+  const resp = await fetch('/api/delete_scenario', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: simId }),
+  });
+  const res = await resp.json();
+  if (!res.ok) {
+    document.getElementById('scenario-meta').textContent = '删除失败: ' + (res.error || '未知错误');
+    return;
+  }
+  populateScenarioSelect(res.scenarios, 'configs/sim/rm_omni_cruise_burst.yaml');
+  if (editorMode) setEditorMode(false, false);
+  viewT0 = null;
+  viewT1 = null;
+  runSim();
+}
+
+async function initScenarios() {
+  editor = new TrajectoryEditor({
+    onChange: () => {
+      if (editorMode) {
+        viewT0 = null;
+        viewT1 = null;
+        scheduleRun();
+      }
+    },
+  });
+  const resp = await fetch('/api/scenarios');
+  const data = await resp.json();
+  populateScenarioSelect(data, 'configs/sim/rm_omni_cruise_burst.yaml');
   updateYaml();
   runSim();
 }
 
-window.addEventListener('resize', () => { if (lastData) renderAll(lastData); });
+window.addEventListener('resize', () => {
+  if (editor && editorMode) editor.render();
+  if (lastData) renderAll(lastData);
+});
 initScenarios();

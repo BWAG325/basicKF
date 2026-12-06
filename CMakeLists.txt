@@ -34,6 +34,7 @@ add_library(sim_core STATIC
     src/config.cpp
     src/simulator.cpp
     src/motion/preset.cpp
+    src/motion/waypoint.cpp
     src/sensing/sensor.cpp
 )
 target_include_directories(sim_core PUBLIC include ${OpenCV_INCLUDE_DIRS})

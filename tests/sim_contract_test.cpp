@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -16,6 +17,7 @@
 #include "sim/motion/controller.hpp"
 #include "sim/motion/integrator.hpp"
 #include "sim/motion/preset.hpp"
+#include "sim/motion/waypoint.hpp"
 #include "sim/sensing/sensor.hpp"
 #include "sim/simulator.hpp"
 
@@ -944,6 +946,460 @@ void testPnpPitchAndOptimizeYaw() {
     check(dyaw < 1.1 * sim::kPi / 180.0, "optimize_yaw 朝向角误差应 < 1.1 deg");
 }
 
+void testWaypointTrapezoid() {
+    sim::WaypointConfig cfg;
+    cfg.mode = sim::WaypointMode::Trapezoid;
+    cfg.loop_mode = sim::WaypointLoopMode::PingPong;
+    cfg.default_speed = 2.0;
+    cfg.default_accel = 4.0;
+    cfg.default_spin = 3.0;
+    cfg.points = {
+        {sim::Vec3(4.0, -2.0, 0.2), -1.0, -1.0, 0.2, 0.0, false},
+        {sim::Vec3(4.0,  2.0, 0.2), -1.0, -1.0, 0.3, 0.0, false},
+    };
+    const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+    // Seg0 (4m, v=2, a=4): dwell 0.2 + acc 0.5 + cruise 1.5 + dec 0.5 = 2.7s
+    // Seg1 (4m): dwell 0.3 + acc 0.5 + cruise 1.5 + dec 0.5 = 2.8s -> total 5.5s
+    checkNear(wp.cycle_duration, 5.5, 1e-9, "trapezoid pingpong 单圈时长");
+
+    sim::RobotState init = makeState();
+    init.p = wp.initial_pos;
+    init.v = wp.initial_vel;
+    init.speed = wp.initial_vel.norm();
+    sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+
+    sim.advanceTo(0.2);
+    checkNear((sim.state().p - sim::Vec3(4.0, -2.0, 0.2)).norm(), 0.0, 1e-9, "trapezoid dwell 位置不变");
+    checkNear(sim.state().v.norm(), 0.0, 1e-9, "trapezoid dwell 速度为 0");
+
+    sim.advanceTo(2.7);
+    checkNear((sim.state().p - sim::Vec3(4.0, 2.0, 0.2)).norm(), 0.0, 1e-9, "trapezoid 精确到达 P1");
+    checkNear(sim.state().v.norm(), 0.0, 1e-9, "trapezoid 到达 P1 刹停");
+
+    sim.advanceTo(5.5);
+    checkNear((sim.state().p - sim::Vec3(4.0, -2.0, 0.2)).norm(), 0.0, 1e-9, "trapezoid pingpong 回到 P0");
+    checkNear(sim.state().spin_phase, 5.5 * 3.0, 1e-9, "trapezoid spin_phase 连续不重置");
+}
+
+void testWaypointSpline() {
+    sim::WaypointConfig cfg;
+    cfg.mode = sim::WaypointMode::Spline;
+    cfg.loop_mode = sim::WaypointLoopMode::Loop;
+    cfg.default_speed = 2.0;
+    cfg.default_accel = 4.0;
+    cfg.points = {
+        {sim::Vec3(4.0, -1.0, 0.2), -1.0, -1.0, 0.0, 0.0, false},
+        {sim::Vec3(5.0,  0.0, 0.2), -1.0, -1.0, 0.0, 0.0, false},
+        {sim::Vec3(4.0,  1.0, 0.2), -1.0, -1.0, 0.0, 0.0, false},
+        {sim::Vec3(3.0,  0.0, 0.2), -1.0, -1.0, 0.0, 0.0, false},
+    };
+    const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+    sim::RobotState init = makeState();
+    init.p = wp.initial_pos;
+    init.v = wp.initial_vel;
+    init.speed = wp.initial_vel.norm();
+    sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+
+    double t_acc = 0.0;
+    for (std::size_t k = 0; k < wp.controls.size(); ++k) {
+        t_acc += wp.controls[k].duration;
+        sim.advanceTo(t_acc);
+        const auto& target_p = cfg.points[(k + 1) % cfg.points.size()].pos;
+        checkNear((sim.state().p - target_p).norm(), 0.0, 1e-8, "spline 精确经过航点 " + std::to_string(k + 1));
+    }
+    // 再跑一圈（过 Loop 接缝），验证 C1 速度连续性与回到原点
+    const sim::Vec3 v_seam = sim.state().v;
+    checkNear((v_seam - wp.initial_vel).norm(), 0.0, 1e-8, "spline Loop 接缝 C1 速度连续");
+    sim.advanceTo(2.0 * wp.cycle_duration);
+    checkNear((sim.state().p - wp.initial_pos).norm(), 0.0, 1e-8, "spline Loop 两圈回到起点");
+}
+
+void testWaypointYamlRoundTrip() {
+    const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "rm_kf_sim_wp_test.yaml";
+    {
+        std::ofstream ofs(tmp);
+        ofs << "sim:\n  min_dt: 0.001\n  duration: 4.0\n"
+            << "waypoints:\n  mode: spline\n  loop_mode: pingpong\n"
+            << "  default_speed: 2.5\n  default_accel: 4.0\n"
+            << "  points:\n"
+            << "    - {pos: [4.5, -1.5, 0.2], dwell: 0.2}\n"
+            << "    - {pos: [5.5,  0.0, 0.2]}\n"
+            << "    - {pos: [4.5,  1.5, 0.2], dwell: 0.2}\n"
+            << "sensor:\n  schedule: {interval: 0.02}\n";
+    }
+    auto setup = sim::loadSimSetup(tmp.string());
+    std::filesystem::remove(tmp);
+
+    sim::Simulator sim(setup.geometry, setup.initial, std::move(setup.controller), setup.min_dt);
+    sim.advanceTo(4.0);
+    check(std::isfinite(sim.state().p.norm()) && std::isfinite(sim.state().v.norm()),
+          "waypoints YAML 装载与仿真状态应有限");
+}
+
+void testWaypointProfileAutoFit() {
+    // Case A: const_accel +4.0 -> auto -> const_accel -4.0 (pingpong)
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::PingPong;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.5, -2.4, 0.2); p0.dwell = 0.2;
+        p0.seg_type = sim::SegmentConstraint::ConstAccel; p0.target_accel = 4.0; p0.has_target_accel = true;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.5, -1.2, 0.2);
+        p1.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p2; p2.pos = sim::Vec3(4.5,  1.2, 0.2);
+        p2.seg_type = sim::SegmentConstraint::ConstAccel; p2.target_accel = -4.0; p2.has_target_accel = true;
+        sim::Waypoint p3; p3.pos = sim::Vec3(4.5,  2.4, 0.2); p3.dwell = 0.2;
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.segments.size() == 6, "profile pingpong 应生成 6 段 fitted_segments");
+        const double v_exp = std::sqrt(2.0 * 4.0 * 1.2);
+        checkNear(wp.segments[1].v_start, v_exp, 1e-9, "profile Case A 自动拟合中段初速");
+        checkNear(wp.segments[1].v_end, v_exp, 1e-9, "profile Case A 自动拟合中段末速");
+        checkNear(wp.segments[1].a_fitted, 0.0, 1e-9, "profile Case A 中段自动拟合为匀速");
+        check(!wp.segments[1].adjusted, "profile Case A 中段无冲突");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        init.v = wp.initial_vel;
+        init.speed = wp.initial_vel.norm();
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+
+        double t_acc = 0.2;
+        t_acc += wp.segments[0].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p1.pos).norm(), 0.0, 1e-8, "profile Case A 到达 P1");
+        checkNear(sim.state().v.y(), v_exp, 1e-8, "profile Case A P1 速度");
+
+        t_acc += wp.segments[1].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p2.pos).norm(), 0.0, 1e-8, "profile Case A 到达 P2");
+
+        t_acc += wp.segments[2].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p3.pos).norm(), 0.0, 1e-8, "profile Case A 到达 P3");
+        checkNear(sim.state().v.norm(), 0.0, 1e-8, "profile Case A P3 刹停");
+
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case A pingpong 精确回到 P0");
+        checkNear(sim.state().v.norm(), 0.0, 1e-8, "profile Case A 返回 P0 刹停");
+    }
+
+    // Case B: auto -> const_vel 3.0 -> auto (once)
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Once;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.5, -2.5, 0.2); p0.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.5, -1.0, 0.2);
+        p1.seg_type = sim::SegmentConstraint::ConstVel; p1.target_speed = 3.0;
+        sim::Waypoint p2; p2.pos = sim::Vec3(4.5,  1.0, 0.2); p2.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p3; p3.pos = sim::Vec3(4.5,  2.5, 0.2);
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.segments.size() == 3, "profile Case B 应有 3 段");
+        checkNear(wp.segments[0].a_fitted, 3.0, 1e-9, "profile Case B 首段自动拟合 a = 9/(2*1.5) = 3.0");
+        checkNear(wp.segments[1].v_start, 3.0, 1e-9, "profile Case B 中段保持 3.0");
+        checkNear(wp.segments[2].a_fitted, -3.0, 1e-9, "profile Case B 末段自动刹车 a = -3.0");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+        sim.advanceTo(wp.segments[0].duration);
+        checkNear((sim.state().p - p1.pos).norm(), 0.0, 1e-8, "profile Case B 到达 P1");
+        checkNear(sim.state().v.y(), 3.0, 1e-8, "profile Case B P1 速度 3.0");
+        sim.advanceTo(wp.segments[0].duration + wp.segments[1].duration);
+        checkNear((sim.state().p - p2.pos).norm(), 0.0, 1e-8, "profile Case B 到达 P2");
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().p - p3.pos).norm(), 0.0, 1e-8, "profile Case B 到达 P3");
+        checkNear(sim.state().v.norm(), 0.0, 1e-8, "profile Case B P3 刹停");
+    }
+
+    // Case C: 2D 90-degree bend (auto -> const_vel 2.5 -> auto)
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Once;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(5.5, -2.0, 0.2); p0.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p1; p1.pos = sim::Vec3(3.5, -2.0, 0.2);
+        p1.seg_type = sim::SegmentConstraint::ConstVel; p1.target_speed = 2.5;
+        sim::Waypoint p2; p2.pos = sim::Vec3(3.5,  2.0, 0.2); p2.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p3; p3.pos = sim::Vec3(5.5,  2.0, 0.2);
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+        sim.advanceTo(wp.segments[0].duration);
+        checkNear((sim.state().p - p1.pos).norm(), 0.0, 1e-8, "profile Case C 2D转弯精确到达 P1");
+        checkNear(sim.state().v.x(), 0.0, 1e-8, "profile Case C P1 vx=0 衔接 const_vel");
+        checkNear(sim.state().v.y(), 2.5, 1e-8, "profile Case C P1 vy=2.5 衔接 const_vel");
+        sim.advanceTo(wp.segments[0].duration + wp.segments[1].duration);
+        checkNear((sim.state().p - p2.pos).norm(), 0.0, 1e-8, "profile Case C 精确到达 P2");
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().p - p3.pos).norm(), 0.0, 1e-8, "profile Case C 2D转弯精确到达 P3");
+    }
+
+    // Case D: YAML round-trip
+    {
+        const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "rm_kf_sim_profile_test.yaml";
+        {
+            std::ofstream ofs(tmp);
+            ofs << "sim:\n  min_dt: 0.001\n  duration: 6.0\n"
+                << "waypoints:\n  mode: profile\n  loop_mode: pingpong\n"
+                << "  default_speed: 2.5\n  default_accel: 4.0\n"
+                << "  points:\n"
+                << "    - {pos: [4.5, -2.4, 0.2], dwell: 0.2, seg_type: const_accel, target_accel: 4.0}\n"
+                << "    - {pos: [4.5, -1.2, 0.2], seg_type: auto}\n"
+                << "    - {pos: [4.5,  1.2, 0.2], seg_type: const_accel, target_accel: -4.0}\n"
+                << "    - {pos: [4.5,  2.4, 0.2], dwell: 0.2}\n"
+                << "sensor:\n  schedule: {interval: 0.02}\n";
+        }
+        auto setup = sim::loadSimSetup(tmp.string());
+        std::filesystem::remove(tmp);
+        check(setup.fitted_segments.size() == 6, "profile YAML 装载应生成 fitted_segments");
+        sim::Simulator sim(setup.geometry, setup.initial, std::move(setup.controller), setup.min_dt);
+        sim.advanceTo(6.0);
+        check(std::isfinite(sim.state().p.norm()) && std::isfinite(sim.state().v.norm()),
+              "profile YAML 仿真状态应有限");
+    }
+
+    // Case E: Closed-Loop (WaypointLoopMode::Loop) Profile
+    {
+        // E1: 4-point rectangle mixed const_vel + auto
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Loop;
+        cfg.default_speed = 2.6;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(3.5, -2.0, 0.2);
+        p0.seg_type = sim::SegmentConstraint::ConstVel; p0.target_speed = 3.0;
+        sim::Waypoint p1; p1.pos = sim::Vec3(3.5,  2.0, 0.2);
+        p1.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p2; p2.pos = sim::Vec3(6.0,  2.0, 0.2);
+        p2.seg_type = sim::SegmentConstraint::ConstVel; p2.target_speed = 2.0;
+        sim::Waypoint p3; p3.pos = sim::Vec3(6.0, -2.0, 0.2);
+        p3.seg_type = sim::SegmentConstraint::Auto;
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.segments.size() == 4, "profile Case E1 闭环应有 4 段");
+        check(wp.segments[3].from_point == 3 && wp.segments[3].to_point == 0 && !wp.segments[3].is_return,
+              "profile Case E1 第4段应为 P3->P0 闭合段");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        init.v = wp.initial_vel;
+        init.speed = wp.initial_vel.norm();
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+
+        double t_acc = wp.segments[0].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p1.pos).norm(), 0.0, 1e-8, "profile Case E1 到达 P1");
+
+        t_acc += wp.segments[1].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p2.pos).norm(), 0.0, 1e-8, "profile Case E1 到达 P2");
+
+        t_acc += wp.segments[2].duration;
+        sim.advanceTo(t_acc);
+        checkNear((sim.state().p - p3.pos).norm(), 0.0, 1e-8, "profile Case E1 到达 P3");
+
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case E1 闭环回到 P0");
+        checkNear((sim.state().v - wp.initial_vel).norm(), 0.0, 1e-8, "profile Case E1 闭环 P0 C1 速度连续");
+
+        sim.advanceTo(2.0 * wp.cycle_duration);
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case E1 两圈精确回到 P0");
+    }
+    {
+        // E2: Closed loop with unseeded const_accel + auto
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Loop;
+        cfg.default_speed = 2.6;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(3.5, -1.5, 0.2);
+        p0.seg_type = sim::SegmentConstraint::ConstAccel; p0.target_accel = 4.0; p0.has_target_accel = true;
+        sim::Waypoint p1; p1.pos = sim::Vec3(3.5,  1.5, 0.2);
+        p1.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p2; p2.pos = sim::Vec3(5.5,  1.5, 0.2);
+        p2.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p3; p3.pos = sim::Vec3(5.5, -1.5, 0.2);
+        p3.seg_type = sim::SegmentConstraint::Auto;
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.segments.size() == 4, "profile Case E2 闭环应有 4 段");
+        checkNear(wp.segments[0].a_fitted, 4.0, 1e-9, "profile Case E2 无锚定 ConstAccel 拟合加速度=4.0");
+        check(!wp.segments[0].adjusted, "profile Case E2 ConstAccel 应无冲突");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        init.v = wp.initial_vel;
+        init.speed = wp.initial_vel.norm();
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case E2 闭环回到 P0");
+        checkNear((sim.state().v - wp.initial_vel).norm(), 0.0, 1e-8, "profile Case E2 闭环 P0 C1 速度连续");
+
+        sim.advanceTo(2.0 * wp.cycle_duration);
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case E2 两圈回到 P0");
+    }
+    {
+        // E3: 2-point closed loop (hairpin reversal pinned at both endpoints)
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Loop;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.5, -2.0, 0.2);
+        p0.seg_type = sim::SegmentConstraint::ConstVel; p0.target_speed = 2.5;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.5,  2.0, 0.2);
+        p1.seg_type = sim::SegmentConstraint::Auto;
+        cfg.points = {p0, p1};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.segments.size() == 2, "profile Case E3 2点闭环应有 2 段");
+        checkNear(wp.segments[0].v_start, 0.0, 1e-9, "profile Case E3 180度折返点 P0 钉零");
+        checkNear(wp.segments[0].v_end, 0.0, 1e-9, "profile Case E3 180度折返点 P1 钉零");
+        checkNear(wp.segments[1].v_start, 0.0, 1e-9, "profile Case E3 闭合段首速为 0");
+        checkNear(wp.segments[1].v_end, 0.0, 1e-9, "profile Case E3 闭合段末速为 0");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        init.v = wp.initial_vel;
+        init.speed = wp.initial_vel.norm();
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+        sim.advanceTo(wp.cycle_duration);
+        check(std::isfinite(sim.state().p.norm()) && std::isfinite(sim.state().v.norm()),
+              "profile Case E3 2点闭环状态有限");
+        checkNear((sim.state().p - p0.pos).norm(), 0.0, 1e-8, "profile Case E3 2点闭环精确回到 P0");
+    }
+}
+
+void testWaypointPhysicalPositionConstraints() {
+    // 1. Accel-limit minimum distance expansion (a_max = 4.0): 0.5m ramp to 3.0 m/s requires >= 1.125m
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Once;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        cfg.max_accel = 4.0;
+        cfg.max_speed = 3.5;
+        cfg.constrain_positions = true;
+
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.5, -1.0, 0.2); p0.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.5, -0.5, 0.2);
+        p1.seg_type = sim::SegmentConstraint::ConstVel; p1.target_speed = 3.0;
+        sim::Waypoint p2; p2.pos = sim::Vec3(4.5,  1.5, 0.2); p2.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p3; p3.pos = sim::Vec3(4.5,  2.0, 0.2);
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.limits_satisfied, "物理点位约束 Case 1 应满足加速度与速度上限");
+        check(wp.peak_accel <= 4.0 + 1e-2, "物理点位约束 Case 1 峰值加速度 <= 4.0");
+        check(wp.max_position_shift > 0.3, "物理点位约束 Case 1 应产生显著点位拉伸修正");
+        check((wp.resolved_points[1] - wp.resolved_points[0]).norm() >= 1.12,
+              "物理点位约束 Case 1 首段长度应被拉伸至 >= 1.12m");
+    }
+
+    // 2. Speed-limit const_accel shortening (v_max = 3.2): 3.0m at +4.0 m/s^2 gives v=4.90 > 3.2 -> L <= 1.28m
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Once;
+        cfg.default_speed = 2.5;
+        cfg.default_accel = 4.0;
+        cfg.max_speed = 3.2;
+        cfg.max_accel = 4.5;
+        cfg.constrain_positions = true;
+
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.5, -2.4, 0.2);
+        p0.seg_type = sim::SegmentConstraint::ConstAccel; p0.target_accel = 4.0; p0.has_target_accel = true;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.5,  0.6, 0.2); p1.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p2; p2.pos = sim::Vec3(4.5,  2.4, 0.2);
+        cfg.points = {p0, p1, p2};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.limits_satisfied, "物理点位约束 Case 2 应满足速度上限");
+        check(wp.peak_speed <= 3.2 + 1e-2, "物理点位约束 Case 2 峰值速度 <= 3.2");
+        check((wp.resolved_points[1] - wp.resolved_points[0]).norm() <= 1.29,
+              "物理点位约束 Case 2 定加段应收缩至 <= 1.29m");
+    }
+
+    // 3. Narrow closed-loop 2D U-turn expansion (width 0.8m -> expanded so a <= 4.0, v <= 3.5)
+    {
+        sim::WaypointConfig cfg;
+        cfg.mode = sim::WaypointMode::Profile;
+        cfg.loop_mode = sim::WaypointLoopMode::Loop;
+        cfg.default_speed = 2.6;
+        cfg.default_accel = 4.0;
+        cfg.max_accel = 4.0;
+        cfg.max_speed = 3.5;
+        cfg.constrain_positions = true;
+
+        sim::Waypoint p0; p0.pos = sim::Vec3(4.0, -2.0, 0.2);
+        p0.seg_type = sim::SegmentConstraint::ConstVel; p0.target_speed = 3.0;
+        sim::Waypoint p1; p1.pos = sim::Vec3(4.0,  2.0, 0.2); p1.seg_type = sim::SegmentConstraint::Auto;
+        sim::Waypoint p2; p2.pos = sim::Vec3(4.8,  2.0, 0.2);
+        p2.seg_type = sim::SegmentConstraint::ConstVel; p2.target_speed = 2.0;
+        sim::Waypoint p3; p3.pos = sim::Vec3(4.8, -2.0, 0.2); p3.seg_type = sim::SegmentConstraint::Auto;
+        cfg.points = {p0, p1, p2, p3};
+
+        const sim::WaypointPlan wp = sim::buildWaypointPlan(cfg);
+        check(wp.limits_satisfied, "物理点位约束 Case 3 窄闭环拓展后应满足物理约束");
+        check(wp.peak_accel <= 4.0 + 1e-2, "物理点位约束 Case 3 峰值加速度 <= 4.0");
+        check(wp.peak_speed <= 3.5 + 1e-2, "物理点位约束 Case 3 峰值速度 <= 3.5");
+
+        sim::RobotState init = makeState();
+        init.p = wp.initial_pos;
+        init.v = wp.initial_vel;
+        init.speed = wp.initial_vel.norm();
+        sim::Simulator sim(makeGeom(), init, std::make_unique<sim::PlanController>(wp.controls, wp.loop, false), 0.001);
+        sim.advanceTo(wp.cycle_duration);
+        checkNear((sim.state().v - wp.initial_vel).norm(), 0.0, 1e-8, "物理点位约束 Case 3 C1 速度连续");
+        sim.advanceTo(2.0 * wp.cycle_duration);
+        checkNear((sim.state().p - wp.initial_pos).norm(), 0.0, 1e-8, "物理点位约束 Case 3 两圈回到原点");
+    }
+
+    // 4. YAML round-trip with max_speed / max_accel / max_jerk / constrain_positions
+    {
+        const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "rm_kf_sim_phys_limit_test.yaml";
+        {
+            std::ofstream ofs(tmp);
+            ofs << "sim:\n  min_dt: 0.001\n  duration: 5.0\n"
+                << "waypoints:\n  mode: profile\n  loop_mode: once\n"
+                << "  default_speed: 2.5\n  default_accel: 4.0\n"
+                << "  max_speed: 3.5\n  max_accel: 4.0\n  max_jerk: 40.0\n  constrain_positions: true\n"
+                << "  points:\n"
+                << "    - {pos: [4.5, -1.0, 0.2], seg_type: auto}\n"
+                << "    - {pos: [4.5, -0.5, 0.2], seg_type: const_vel, target_speed: 3.0}\n"
+                << "    - {pos: [4.5,  1.5, 0.2], seg_type: auto}\n"
+                << "    - {pos: [4.5,  2.0, 0.2]}\n"
+                << "sensor:\n  schedule: {interval: 0.02}\n";
+        }
+        auto setup = sim::loadSimSetup(tmp.string());
+        std::filesystem::remove(tmp);
+        check(setup.limits_satisfied, "物理点位约束 Case 4 YAML 装载应满足物理约束");
+        check(setup.resolved_waypoints.size() == 4, "物理点位约束 Case 4 应导出 4 个修正航点");
+        sim::Simulator sim(setup.geometry, setup.initial, std::move(setup.controller), setup.min_dt);
+        sim.advanceTo(5.0);
+        check(std::isfinite(sim.state().p.norm()) && std::isfinite(sim.state().v.norm()),
+              "物理点位约束 Case 4 仿真状态有限");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -978,6 +1434,11 @@ int main() {
     testColoredPnpPixelMode();
     testOmniMotion();
     testPnpPitchAndOptimizeYaw();
+    testWaypointTrapezoid();
+    testWaypointSpline();
+    testWaypointYamlRoundTrip();
+    testWaypointProfileAutoFit();
+    testWaypointPhysicalPositionConstraints();
     testAllSimConfigs();
 
     if (g_fail == 0) {

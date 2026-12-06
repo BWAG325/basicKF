@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "sim/motion/controller.hpp"
+#include "sim/motion/waypoint.hpp"
 #include "sim/sensing/sensor.hpp"
 #include "sim/simulator.hpp"
 
@@ -19,6 +20,13 @@ struct SimSetup {
     double duration = 0.0;     ///< 推荐仿真总时长 [s]（<=0 表示由调用方决定）
     double eval_start = 0.0;   ///< 推荐统计起始时刻 / 预热时长 [s]
     std::string description;   ///< 场景说明（供可视化展示）
+    std::vector<FittedSegmentInfo> fitted_segments;  ///< waypoints profile 拟合后的段参数
+    std::vector<Vec3> resolved_waypoints;
+    double plan_peak_speed = 0.0;
+    double plan_peak_accel = 0.0;
+    double plan_peak_jerk = 0.0;
+    double max_position_shift = 0.0;
+    bool limits_satisfied = true;
 };
 
 /// 从 YAML 装配「几何 + 初值 + 控制来源 + 传感器」。失败抛 std::runtime_error。

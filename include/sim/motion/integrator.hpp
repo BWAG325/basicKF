@@ -56,11 +56,13 @@ inline void integrate(RobotState& s, const Control& c, double h) {
             s.speed = 0.0;
             s.accel = 0.0;
         } else {
-            s.p += s.v * h + 0.5 * c.world_accel * h * h;
-            s.v += c.world_accel * h;
-            s.a = c.world_accel;
+            const Vec3 a0 = c.world_accel;
+            const Vec3 j = c.world_jerk;
+            s.p += s.v * h + 0.5 * a0 * h * h + (1.0 / 6.0) * j * h * h * h;
+            s.v += a0 * h + 0.5 * j * h * h;
+            s.a = a0 + j * h;
             s.speed = s.v.norm();
-            s.accel = c.world_accel.norm();
+            s.accel = s.a.norm();
         }
         s.q = q1;
         s.omega = c.angular_rate;

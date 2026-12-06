@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "sim/motion/preset.hpp"
+#include "sim/motion/waypoint.hpp"
 
 namespace sim {
 
@@ -263,6 +264,71 @@ SimSetup loadSimSetup(const std::string& yaml_path) {
         cfg.min_spin_rate = spin.first;
         cfg.max_spin_rate = spin.second;
         setup.controller = std::make_unique<RandomController>(cfg);
+    } else if (root["waypoints"]) {
+        const YAML::Node wp_node = root["waypoints"];
+        if (!wp_node.IsMap()) fail("waypoints 必须是 map");
+
+        WaypointConfig wcfg;
+        const std::string mode_s = getS(wp_node, "mode", "trapezoid");
+        if (mode_s == "trapezoid") wcfg.mode = WaypointMode::Trapezoid;
+        else if (mode_s == "spline") wcfg.mode = WaypointMode::Spline;
+        else if (mode_s == "profile") wcfg.mode = WaypointMode::Profile;
+        else fail("waypoints.mode 未知: " + mode_s + "（支持 trapezoid | spline | profile）");
+
+        const std::string loop_s = getS(wp_node, "loop_mode", "pingpong");
+        if (loop_s == "once") wcfg.loop_mode = WaypointLoopMode::Once;
+        else if (loop_s == "pingpong") wcfg.loop_mode = WaypointLoopMode::PingPong;
+        else if (loop_s == "loop") wcfg.loop_mode = WaypointLoopMode::Loop;
+        else fail("waypoints.loop_mode 未知: " + loop_s + "（支持 once | pingpong | loop）");
+
+        wcfg.default_speed = getD(wp_node, "default_speed", wcfg.default_speed);
+        wcfg.default_accel = getD(wp_node, "default_accel", wcfg.default_accel);
+        wcfg.default_spin = getD(wp_node, "default_spin", wcfg.default_spin);
+        wcfg.max_speed = getD(wp_node, "max_speed", wcfg.max_speed);
+        wcfg.max_accel = getD(wp_node, "max_accel", wcfg.max_accel);
+        wcfg.max_jerk = getD(wp_node, "max_jerk", wcfg.max_jerk);
+        wcfg.constrain_positions = getB(wp_node, "constrain_positions", wcfg.constrain_positions);
+
+        const YAML::Node pts = wp_node["points"];
+        if (!pts || !pts.IsSequence()) fail("waypoints.points 必须是列表");
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const YAML::Node pt = pts[i];
+            if (!pt.IsMap()) fail("waypoints.points[" + std::to_string(i) + "] 必须是 map");
+            Waypoint w;
+            w.pos = getV3(pt, "pos", w.pos);
+            w.speed = getD(pt, "speed", w.speed);
+            w.accel = getD(pt, "accel", w.accel);
+            w.dwell = getD(pt, "dwell", w.dwell);
+            if (pt["spin_rate"]) {
+                w.spin_rate = pt["spin_rate"].as<double>();
+                w.has_spin_rate = true;
+            }
+            const std::string seg_s = getS(pt, "seg_type", "auto");
+            if (seg_s == "auto") w.seg_type = SegmentConstraint::Auto;
+            else if (seg_s == "const_vel") w.seg_type = SegmentConstraint::ConstVel;
+            else if (seg_s == "const_accel") w.seg_type = SegmentConstraint::ConstAccel;
+            else if (seg_s == "burst_stop") w.seg_type = SegmentConstraint::BurstStop;
+            else fail("waypoints.points[" + std::to_string(i) + "].seg_type 未知: " + seg_s);
+            w.target_speed = getD(pt, "target_speed", w.target_speed);
+            if (pt["target_accel"]) {
+                w.target_accel = pt["target_accel"].as<double>();
+                w.has_target_accel = true;
+            }
+            wcfg.points.push_back(w);
+        }
+
+        WaypointPlan wp = buildWaypointPlan(wcfg);
+        setup.initial.p = wp.initial_pos;
+        setup.initial.v = wp.initial_vel;
+        setup.initial.speed = wp.initial_vel.norm();
+        setup.fitted_segments = std::move(wp.segments);
+        setup.resolved_waypoints = std::move(wp.resolved_points);
+        setup.plan_peak_speed = wp.peak_speed;
+        setup.plan_peak_accel = wp.peak_accel;
+        setup.plan_peak_jerk = wp.peak_jerk;
+        setup.max_position_shift = wp.max_position_shift;
+        setup.limits_satisfied = wp.limits_satisfied;
+        setup.controller = std::make_unique<PlanController>(std::move(wp.controls), wp.loop, false);
     }
 
     // ---- sensor ----

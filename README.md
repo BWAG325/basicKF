@@ -53,7 +53,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 启动后访问 `http://127.0.0.1:8765`：
-- 支持直接切换 `configs/sim/` 下的 **RM 全向极限急启急停工况** 与 **3D 仿真工况**；
+- 支持直接切换 `configs/sim/` 下的 **RM 全向极限急启急停工况**、**3D 仿真工况** 以及 **自定义在线编辑工况**；
+- 内置 **✏️ 在线自定义轨迹编辑器**：支持画布点击添加/拖拽/右键删点、急启急停梯形(`trapezoid`)、三次样条(`spline`)与**分段约束自动拟合(`profile`)**切换（指定部分段速度/加速度/急启停，其余段自动拟合）、快速模板、叠加滤波轨迹以及保存/加载 `rm_custom_*.yaml`；
 - 内置 2 模型（`CV + Singer-CA`）与 3 模型（`+ CV_agile`）切换、参数预设及实时滑块调参；
 - 自动同步生成可直接粘贴到 `auto_aim_/configs/*.yaml` 的 `ekf` / `imm` YAML 配置；
 - 提供 **2D 平面轨迹鸟瞰图、位置/超前预测、速度转折拟合、超前误差、加速度响应与模式概率** 5 组联动图表（支持滚轮缩放、拖拽平移与悬停读数）。
@@ -75,6 +76,7 @@ python3 viz/plots/compare_all.py
 
 ## 仿真器特性
 
-- **双底盘动力学**：支持车体系非全向运动（`accel` / `jerk` / `angular_rate`）与全向底盘世界系急启急停（`omni` / `world_accel` / `stop_velocity`），同时叠加 `spin_rate` 小陀螺自转。
+- **双底盘动力学**：支持车体系非全向运动（`accel` / `jerk` / `angular_rate`）与全向底盘世界系急启急停（`omni` / `world_accel` / `world_jerk` / `stop_velocity`），同时叠加 `spin_rate` 小陀螺自转。
+- **航点轨迹引擎（`waypoints`）**：原生支持 `trapezoid`（梯形/三角急启急停）、`spline`（C¹ 三次 Hermite / Catmull-Rom 样条）与 `profile`（分段速度/加速度约束自动拟合），支持 `once` / `pingpong` / `loop` 无缝循环。
 - **高保真传感器**：支持独立观测时刻表（含抖动与丢帧）、3D 高斯观测、以及标准 RM 装甲板 15° 倾角 4 角点 `SOLVEPNP_IPPE` 投影 + `1°` 网格 yaw 精修（`optimize_yaw`）。
 - **有色重尾噪声**：支持双时间尺度 AR(1)/OU 时间相关噪声、Student-t 重尾、灯条光晕共模膨胀漂移与偶发单灯条离群跳变。

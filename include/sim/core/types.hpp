@@ -45,6 +45,7 @@ struct Control {
     double duration = 1.0;
     bool omni = false;                ///< true: 全向底盘模式（世界系加速度，允许直接反向）
     Vec3 world_accel = Vec3::Zero();  ///< omni 模式下的世界系加速度 [m/s²]
+    Vec3 world_jerk = Vec3::Zero();   ///< omni 模式下的世界系加加速度 [m/s³]（用于精确三次样条积分）
     bool stop_velocity = false;       ///< omni 模式下本段强制刹停（v=0, a=0）
 };
 

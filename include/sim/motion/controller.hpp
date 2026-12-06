@@ -34,15 +34,15 @@ public:
 /// 预排计划：按顺序发放控制段，用完之后回到「零控制」（滑行 + 停止自转）。
 class PlanController final : public IController {
 public:
-    explicit PlanController(std::vector<Control> plan, bool loop = false)
-        : plan_(std::move(plan)), loop_(loop) {}
+    explicit PlanController(std::vector<Control> plan, bool loop = false, bool reset_on_loop = true)
+        : plan_(std::move(plan)), loop_(loop), reset_on_loop_(reset_on_loop) {}
 
     [[nodiscard]] Control next(const RobotState&) override {
         if (plan_.empty()) return Control{};
         if (i_ >= plan_.size()) {
             if (!loop_) return Control{};
             i_ = 0;
-            reset_pending_ = true;  // 循环：先把状态重置回初值，再放第一段
+            if (reset_on_loop_) reset_pending_ = true;  // 循环：按需重置状态回初值，再放第一段
         }
         return plan_[i_++];
     }
@@ -67,6 +67,7 @@ private:
     std::vector<Control> plan_;
     std::size_t i_ = 0;
     bool loop_ = false;
+    bool reset_on_loop_ = true;
     bool reset_pending_ = false;
 };
 

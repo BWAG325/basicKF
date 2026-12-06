@@ -615,7 +615,8 @@ int main(int argc, char** argv) {
         std::printf(
             "\"meta\":{\"sim_path\":\"%s\",\"description\":\"%s\",\"primary_axis\":\"%s\","
             "\"is_2d\":%s,\"pnp_enabled\":%s,\"colored_noise\":%s,\"has_agile\":%s,"
-            "\"valid_frames\":%zu,\"total_frames\":%d,\"duration\":%.3f,\"eval_start\":%.3f},",
+            "\"valid_frames\":%zu,\"total_frames\":%d,\"duration\":%.3f,\"eval_start\":%.3f,"
+            "\"limits_satisfied\":%s,\"max_position_shift\":%.4f},",
             jsonEscape(sim_yaml).c_str(),
             jsonEscape(setup.description).c_str(),
             primary_axis,
@@ -623,7 +624,9 @@ int main(int argc, char** argv) {
             setup.sensor.pnp.enabled ? "true" : "false",
             setup.sensor.colored.enabled ? "true" : "false",
             (p.q_xyz_high > 0.0) ? "true" : "false",
-            frames.size(), total_obs_ticks, duration, eval_start);
+            frames.size(), total_obs_ticks, duration, eval_start,
+            setup.limits_satisfied ? "true" : "false",
+            finiteOrZero(setup.max_position_shift));
 
         std::printf(
             "\"metrics\":{\"rmse_v_cv\":%.3f,\"rmse_v_imm\":%.3f,\"rmse_e_cv\":%.2f,\"rmse_e_imm\":%.2f,"
@@ -636,6 +639,32 @@ int main(int argc, char** argv) {
             finiteOrZero(rmse_st_cv), finiteOrZero(rmse_st_imm),
             finiteOrZero(rmse_all_3d_cv), finiteOrZero(rmse_all_3d_imm),
             mm_cv, mm_imm, n_burst, n_static);
+
+        std::printf("\"resolved_waypoints\":[");
+        for (std::size_t wi = 0; wi < setup.resolved_waypoints.size(); ++wi) {
+            const auto& rw = setup.resolved_waypoints[wi];
+            if (wi) std::putchar(',');
+            std::printf("[%.4f,%.4f,%.4f]", finiteOrZero(rw.x()), finiteOrZero(rw.y()), finiteOrZero(rw.z()));
+        }
+        std::printf("],");
+
+        std::printf("\"fitted_segments\":[");
+        for (std::size_t si = 0; si < setup.fitted_segments.size(); ++si) {
+            const auto& fs = setup.fitted_segments[si];
+            if (si) std::putchar(',');
+            std::printf(
+                "{\"segment_index\":%d,\"from_point\":%d,\"to_point\":%d,\"is_return\":%s,"
+                "\"constraint\":\"%s\",\"length\":%.4f,\"duration\":%.4f,"
+                "\"v_start\":%.4f,\"v_end\":%.4f,\"v_peak\":%.4f,\"a_fitted\":%.4f,"
+                "\"j_fitted\":%.4f,\"adjusted\":%s,\"limit_violated\":%s,\"note\":\"%s\"}",
+                fs.segment_index, fs.from_point, fs.to_point, fs.is_return ? "true" : "false",
+                jsonEscape(fs.constraint).c_str(), finiteOrZero(fs.length), finiteOrZero(fs.duration),
+                finiteOrZero(fs.v_start), finiteOrZero(fs.v_end), finiteOrZero(fs.v_peak),
+                finiteOrZero(fs.a_fitted), finiteOrZero(fs.j_fitted),
+                fs.adjusted ? "true" : "false", fs.limit_violated ? "true" : "false",
+                jsonEscape(fs.note).c_str());
+        }
+        std::printf("],");
 
         printJsonArr("t", vt);
         printJsonArr("x_true", xtrue);

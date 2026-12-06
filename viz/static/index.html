@@ -11,6 +11,11 @@
 
   <div class="sec-title">仿真场景与预设</div>
   <select id="sim"></select>
+  <div class="editor-entry-row">
+    <button id="btn-toggle-editor" onclick="toggleEditorMode()" class="primary">✏️ 在线编辑轨迹</button>
+    <button id="btn-load-custom" onclick="loadSelectedCustom()" style="display:none;">载入编辑</button>
+    <button id="btn-del-custom" onclick="deleteSelectedCustom()" class="btn-danger" style="display:none;">删除</button>
+  </div>
   <div id="scenario-meta" class="meta-hint">加载场景中...</div>
   <div class="presets">
     <button onclick="applyPreset('new_std')" class="primary">新版 standard3 (2模型)</button>
@@ -72,6 +77,186 @@
       <div class="card-label">全时段 3D 超前误差 RMSE</div>
       <div class="card-val" id="m-all3d">--</div>
       <div class="card-sub" id="m-all3d-sub">vs 基线 CV</div>
+    </div>
+  </div>
+
+  <div id="editor-panel" class="editor-panel" style="display:none;">
+    <div class="editor-top">
+      <div class="title-group">
+        <span style="font-weight:700;color:var(--accent);">在线自定义轨迹编辑器</span>
+        <span class="ed-hint">左键空白加点 · 拖拽航点(拖至P0可头尾相接) · 双击P0切换闭合 · 点击轨迹段选中 · 右键删点</span>
+      </div>
+      <div class="ed-tpls">
+        <button class="btn-mini" onclick="editor.applyTemplate('burst_fold')">急启急停折返</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('profile_accel_cruise')">分段加速-巡航-急刹</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('profile_mid_vel')">定中段匀速自动拟合</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('profile_closed_loop')">闭合环路拟合(头尾相接)</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('constrained_loop')">物理约束闭环(a≤4,v≤3.2)</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('s_curve')">S型蛇形机动</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('figure8')">8字绕桩</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('l_rush')">L型急转突袭</button>
+        <button class="btn-mini" onclick="editor.applyTemplate('ellipse_spin')">椭圆小陀螺</button>
+      </div>
+    </div>
+    <div class="editor-body">
+      <div class="editor-canvas-col">
+        <div class="editor-canvas-wrap"><canvas id="c-editor"></canvas></div>
+        <div class="editor-footer">
+          <div class="ed-footer-left">
+            <button id="btn-quick-close" class="btn-mini" onclick="editor.toggleClosedLoop()" title="点击切换首尾闭合（头尾相接）">🔗 头尾相接</button>
+            <span id="ed-stats" class="ed-stats"></span>
+          </div>
+          <span id="ed-cursor" class="ed-cursor">光标: --</span>
+        </div>
+      </div>
+      <div class="editor-inspector">
+        <div class="insp-sec">全局运动参数 &amp; 链接方式</div>
+        <div class="link-mode-row">
+          <span class="link-mode-label">首尾链接方式</span>
+          <div class="link-mode-group" id="ed-loop-group">
+            <button type="button" class="link-btn" data-loop="once" onclick="editor.setLoopMode('once')">→ 单次开放</button>
+            <button type="button" class="link-btn" data-loop="pingpong" onclick="editor.setLoopMode('pingpong')">⇄ 往返折返</button>
+            <button type="button" class="link-btn" data-loop="loop" onclick="editor.setLoopMode('loop')">🔗 头尾相接</button>
+          </div>
+        </div>
+        <div class="insp-grid">
+          <label>轨迹模式
+            <select id="ed-mode">
+              <option value="trapezoid">梯形急启急停 (Trapezoid)</option>
+              <option value="spline">三次样条平滑 (Spline)</option>
+              <option value="profile">分段约束自动拟合 (Profile)</option>
+            </select>
+          </label>
+          <label>默认速度 (m/s)<input id="ed-def-speed" type="number" step="0.1" min="0.1"></label>
+          <label>默认加速度 (m/s²)<input id="ed-def-accel" type="number" step="0.2" min="0.1"></label>
+          <label>默认自转 (rad/s)<input id="ed-def-spin" type="number" step="0.5"></label>
+          <label>仿真时长 (s)<input id="ed-duration" type="number" step="0.5" min="2"></label>
+          <label>统计起点 (s)<input id="ed-eval-start" type="number" step="0.5" min="0"></label>
+          <div style="grid-column:span 2;display:flex;align-items:flex-end;">
+            <button class="btn-mini" style="width:100%;" onclick="editor.applyDefaultsToAll()">应用默认速度/加速度/自转到全部段</button>
+          </div>
+        </div>
+
+        <div class="phys-box">
+          <div class="phys-head">
+            <label class="phys-toggle"><input type="checkbox" id="ed-constrain-pos"> 🔒 物理约束限制航点位置</label>
+            <span id="ed-limit-status" class="limit-badge off">未启用</span>
+          </div>
+          <div class="insp-grid-3">
+            <label>最高速度 v_max (m/s)
+              <input id="ed-max-speed" type="number" step="0.1" min="0.2" placeholder="不限">
+            </label>
+            <label>最高加速度 a_max (m/s²)
+              <input id="ed-max-accel" type="number" step="0.2" min="0.2" placeholder="不限">
+            </label>
+            <label>最高加加速度 j_max (m/s³)
+              <input id="ed-max-jerk" type="number" step="1" min="0.5" placeholder="不限">
+            </label>
+          </div>
+          <div class="phys-actions">
+            <button class="btn-mini primary" onclick="editor.projectAllWaypointsToLimits()">🧲 一键按约束修正点位</button>
+            <label><input type="checkbox" id="ed-show-feasible" checked> 画布显示可行域</label>
+          </div>
+        </div>
+
+        <div class="insp-sec wp-sec-head">
+          <span>选中航点：<strong id="ed-wp-title" style="color:var(--accent);">P0</strong></span>
+          <div class="wp-nav-inline">
+            <button class="btn-mini" onclick="editor.stepWaypoint(-1)" title="上一航点">◀</button>
+            <select id="ed-wp-select"></select>
+            <button class="btn-mini" onclick="editor.stepWaypoint(1)" title="下一航点">▶</button>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="btn-mini" onclick="editor.moveSelected(-1)">上移</button>
+            <button class="btn-mini" onclick="editor.moveSelected(1)">下移</button>
+            <button class="btn-mini" onclick="editor.insertAfterSelected()">插入</button>
+            <button class="btn-mini btn-danger" onclick="editor.deleteSelected()">删点</button>
+          </div>
+        </div>
+        <div class="insp-grid">
+          <label>X (m)<input id="wp-x" type="number" step="0.1"></label>
+          <label>Y (m)<input id="wp-y" type="number" step="0.1"></label>
+          <label>Z (m)<input id="wp-z" type="number" step="0.05"></label>
+          <label>停留 dwell (s)<input id="wp-dwell" type="number" step="0.05" min="0"></label>
+        </div>
+
+        <div id="ed-seg-box" class="seg-box">
+          <div class="insp-sec" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span>运动段选择：<strong id="ed-seg-title" style="color:var(--accent);">S0 (P0→P1)</strong></span>
+            <div style="display:flex;gap:4px;">
+              <button id="btn-reset-constraints" class="btn-mini" onclick="editor.resetAllConstraints()" style="display:none;">全部重置为自动</button>
+              <button id="btn-switch-profile" class="btn-mini" onclick="editor.switchToProfileMode()" style="display:none;">切到分段拟合</button>
+            </div>
+          </div>
+
+          <div class="seg-nav-row">
+            <button class="btn-mini" onclick="editor.stepSegment(-1)" title="上一段">◀</button>
+            <select id="ed-seg-select"></select>
+            <button class="btn-mini" onclick="editor.stepSegment(1)" title="下一段">▶</button>
+            <button class="btn-mini" onclick="editor.insertMidpointOnSelectedSegment()" title="在当前运动段中点插入航点">+插点</button>
+          </div>
+
+          <div id="ed-seg-chips" class="seg-chips"></div>
+
+          <div id="seg-profile-fields" class="insp-grid" style="display:none;">
+            <label>约束类型
+              <select id="seg-type">
+                <option value="auto">自动拟合 (Auto)</option>
+                <option value="const_vel">指定速度 (ConstVel)</option>
+                <option value="const_accel">指定加速度 (ConstAccel)</option>
+                <option value="burst_stop">急启急停 (BurstStop)</option>
+              </select>
+            </label>
+            <label id="lbl-seg-speed" style="display:none;">目标速度 (m/s)
+              <input id="seg-speed" type="number" step="0.1" min="0.1" placeholder="2.5">
+            </label>
+            <label id="lbl-seg-accel" style="display:none;">目标加速度 (m/s², +加/-减)
+              <input id="seg-accel" type="number" step="0.2" placeholder="4.0">
+            </label>
+          </div>
+
+          <div id="seg-basic-fields" style="display:none;">
+            <div class="insp-grid">
+              <label>段速度 (空=默认)<input id="wp-speed" type="number" step="0.1" placeholder="默认"></label>
+              <label id="lbl-wp-accel">段加速度 (空=默认)<input id="wp-accel" type="number" step="0.2" placeholder="默认"></label>
+            </div>
+            <div id="ed-seg-basic-info" class="ed-seg-basic-info"></div>
+          </div>
+
+          <div class="insp-grid">
+            <label style="grid-column:span 2;">段自转角速度 spin (rad/s, 空=默认)
+              <input id="seg-spin" type="number" step="0.5" placeholder="默认">
+            </label>
+          </div>
+
+          <div id="ed-profile-table-box" style="display:none;">
+            <div class="seg-table-head">
+              <span>分段自动拟合结果</span>
+              <label id="lbl-show-return" style="display:none;"><input type="checkbox" id="ed-show-return"> 显示往返段</label>
+            </div>
+            <div class="seg-table-wrap">
+              <table id="ed-seg-table">
+                <thead>
+                  <tr><th>段</th><th>约束</th><th>长度</th><th>速度(始→末)</th><th>加速度</th><th>时长</th><th>拟合说明</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="insp-actions">
+          <label><input type="checkbox" id="ed-auto-run" checked> 拖拽后自动仿真</label>
+          <label><input type="checkbox" id="ed-overlay" checked> 叠加滤波曲线</label>
+          <button class="btn-mini" onclick="editor.undo()">撤销</button>
+          <button class="btn-mini primary" onclick="runSim()">▶ 立即仿真</button>
+        </div>
+
+        <div class="insp-save">
+          <input id="ed-save-name" type="text" placeholder="工况名(字母数字_-)" value="my_track">
+          <button class="btn-mini primary" onclick="saveCustomScenario()">💾 保存为工况</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -163,6 +348,7 @@
   </div>
 </div>
 
+<script src="/static/editor.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
