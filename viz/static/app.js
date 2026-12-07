@@ -2,7 +2,6 @@ const SLIDERS = {
   imm: [
     { id: 'q_cv',            label: 'imm.q_xyz (CV稳态Q)',             min: 0.2,  max: 40.0,  step: 0.2,   val: 1.2,  fmt: v => v.toFixed(1) },
     { id: 'q_jerk',          label: 'imm.q_jerk (CA机动带宽)',         min: 10,   max: 400,   step: 5,     val: 150,  fmt: v => v.toFixed(0) },
-    { id: 'q_xyz_high',      label: 'imm.q_xyz_high (3模型CV_agile)',  min: 0,    max: 150,   step: 5,     val: 0,    fmt: v => v <= 0 ? '关闭(2模型)' : v.toFixed(0) },
     { id: 'ca_tau',          label: 'imm.ca_tau (滤波阻尼 s)',         min: 0.15, max: 1.5,   step: 0.05,  val: 0.50, fmt: v => v.toFixed(2) },
     { id: 'ca_tau_pred',     label: 'imm.ca_tau_pred (外推阻尼 s)',    min: 0.08, max: 1.0,   step: 0.02,  val: 0.28, fmt: v => v.toFixed(2) },
     { id: 'pi_cv',           label: 'imm.pi_cv (80Hz保持匀速)',        min: 0.80, max: 0.995, step: 0.005, val: 0.98, fmt: v => v.toFixed(3) },
@@ -115,24 +114,21 @@ function setVal(id, rawVal) {
 }
 
 function applyPreset(name) {
-  if (name === 'new_std' || name === 'three_model') {
+  if (name === 'new_std') {
     setVal('q_cv', 1.2); setVal('q_jerk', 150); setVal('ca_tau', 0.50); setVal('ca_tau_pred', 0.28);
     setVal('pi_cv', 0.98); setVal('pi_ca', 0.96); setVal('p0_accel', 25); setVal('huber_k', 2.8); setVal('accel_retention', 0.0);
-    setVal('q_xyz_high', name === 'three_model' ? 45 : 0);
     setVal('r_yaw', Math.log10(5e-5)); setVal('r_dist_base', Math.log10(4e-2)); setVal('r_angle_base', Math.log10(2e-2));
     setVal('q_cv_base', 15);
     document.getElementById('use_lik_r').checked = false;
   } else if (name === 'robust_dist') {
     setVal('q_cv', 1.2); setVal('q_jerk', 150); setVal('ca_tau', 0.50); setVal('ca_tau_pred', 0.28);
     setVal('pi_cv', 0.98); setVal('pi_ca', 0.96); setVal('p0_accel', 25); setVal('huber_k', 2.8); setVal('accel_retention', 0.0);
-    setVal('q_xyz_high', 0);
     setVal('r_yaw', Math.log10(5e-5)); setVal('r_dist_base', Math.log10(2e-1)); setVal('r_angle_base', Math.log10(2e-2));
     setVal('q_cv_base', 15);
     document.getElementById('use_lik_r').checked = false;
   } else if (name === 'safe_car') {
     setVal('q_cv', 2.5); setVal('q_jerk', 140); setVal('ca_tau', 0.45); setVal('ca_tau_pred', 0.25);
     setVal('pi_cv', 0.97); setVal('pi_ca', 0.94); setVal('p0_accel', 25); setVal('huber_k', 3.5); setVal('accel_retention', 0.0);
-    setVal('q_xyz_high', 0);
     setVal('r_yaw', Math.log10(2e-4)); setVal('r_dist_base', Math.log10(2e-1)); setVal('r_angle_base', Math.log10(3e-2));
     setVal('q_cv_base', 20);
     document.getElementById('use_lik_r').checked = false;
@@ -145,7 +141,6 @@ function updateYaml() {
   const r_dist = Math.pow(10, state.r_dist_base);
   const r_ang = Math.pow(10, state.r_angle_base);
   const useLik = document.getElementById('use_lik_r').checked ? 'true' : 'false';
-  const qHigh = state.q_xyz_high > 0 ? state.q_xyz_high.toFixed(1) : '-1.0';
   document.getElementById('yaml-out').textContent =
 `ekf:
   q_xyz_acc_var: ${state.q_cv_base.toFixed(1)}
@@ -160,7 +155,6 @@ function updateYaml() {
     q_xyz: ${state.q_cv.toFixed(1)}
     q_jerk: ${state.q_jerk.toFixed(1)}
     q_yaw_ca: 120.0
-    q_xyz_high: ${qHigh}
     pi_cv: ${state.pi_cv.toFixed(3)}
     pi_ca: ${state.pi_ca.toFixed(3)}
     mu_cv: 0.6
@@ -192,7 +186,6 @@ function collectFilterAndSensorParams() {
     q_cv_base: state.q_cv_base,
     q_cv: state.q_cv,
     q_jerk: state.q_jerk,
-    q_xyz_high: state.q_xyz_high > 0 ? state.q_xyz_high : -1.0,
     ca_tau: state.ca_tau,
     ca_tau_pred: state.ca_tau_pred,
     pi_cv: state.pi_cv,
@@ -338,9 +331,7 @@ function updateHoverReadout() {
   const vTrue = lastData[`v${ax}_true`][idx];
   const vImm  = lastData[`v${ax}_imm`][idx];
   const aImm  = lastData[`a${ax}_imm`][idx];
-  const muStr = lastData.meta.has_agile
-    ? `μ_ca=${lastData.mu_ca[idx].toFixed(2)} μ_ag=${lastData.mu_agile[idx].toFixed(2)}`
-    : `μ_ca=${lastData.mu_ca[idx].toFixed(2)}`;
+  const muStr = `μ_ca=${lastData.mu_ca[idx].toFixed(2)}`;
   document.getElementById('hover-readout').textContent =
     `t=${lastData.t[idx].toFixed(3)}s | ${ax}_true=${pTrue.toFixed(2)}m ${ax}_imm=${pImm.toFixed(2)}m | v_true=${vTrue.toFixed(2)} v_imm=${vImm.toFixed(2)} | a_imm=${aImm.toFixed(2)} ${muStr}`;
 }
@@ -641,10 +632,6 @@ function renderAll(d) {
   const aTrue = d[`a${ax}_true`], aImm = d[`a${ax}_imm`], aCa = d[`a${ax}_ca`];
   const [aMin, aMax] = autoRange([aTrue, aImm, aCa], 8.0);
   const rightList = [{ data: d.mu_ca, color: '#a78bfa', fill: 'rgba(167, 139, 250, 0.16)' }];
-  document.getElementById('leg-mu-agile').style.display = d.meta.has_agile ? 'flex' : 'none';
-  if (d.meta.has_agile) {
-    rightList.push({ data: d.mu_agile, color: '#eab308' });
-  }
   drawChart('c-acc', d.t, aMag, [
     { data: aTrue, color: '#94a3b8', lw: 1.4, dash: [4, 4] },
     { data: aCa,   color: '#2dd4bf', lw: 1.5 },

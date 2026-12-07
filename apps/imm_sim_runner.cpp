@@ -40,7 +40,6 @@ struct Params {
     double q_cv = 1.2;
     double q_jerk = 150.0;
     double q_yaw_ca = 120.0;
-    double q_xyz_high = -1.0;
     double ca_tau = 0.50;
     double ca_tau_pred = 0.28;
     double pi_cv = 0.98;
@@ -87,7 +86,6 @@ struct EvalFrame {
     Eigen::Vector3d a_ca = Eigen::Vector3d::Zero();
     double mu_cv = 0.0;
     double mu_ca = 0.0;
-    double mu_agile = 0.0;
     double err3d_cv = 0.0;
     double err3d_imm = 0.0;
 };
@@ -214,8 +212,7 @@ void printUsage() {
               << "  --lead_ms <ms>        Lead prediction time (default 120)\n"
               << "  --pixel_sigma <px>    PnP corner noise std override\n"
               << "  --colored_noise <0|1> Colored noise override\n"
-              << "  --optimize_yaw <0|1>  PnP yaw grid refinement override\n"
-              << "  --q_xyz_high <val>    >0 enables 3-model CV_agile branch (default -1)\n";
+              << "  --optimize_yaw <0|1>  PnP yaw grid refinement override\n";
 }
 
 void printJsonArr(const char* name, const std::vector<double>& a, bool comma = true) {
@@ -258,7 +255,6 @@ int main(int argc, char** argv) {
         else if (k == "--q_cv") p.q_cv = std::stod(v);
         else if (k == "--q_jerk") p.q_jerk = std::stod(v);
         else if (k == "--q_yaw_ca") p.q_yaw_ca = std::stod(v);
-        else if (k == "--q_xyz_high") p.q_xyz_high = std::stod(v);
         else if (k == "--ca_tau") p.ca_tau = std::stod(v);
         else if (k == "--ca_tau_pred") p.ca_tau_pred = std::stod(v);
         else if (k == "--pi_cv") p.pi_cv = std::stod(v);
@@ -374,8 +370,7 @@ int main(int argc, char** argv) {
         auto_aim::CvCaImm imm;
         imm.init(
             x0, p0, p.p0_accel, p.pi_cv, p.pi_ca, p.mu_cv,
-            p.ca_tau, p.huber_k, p.accel_retention,
-            p.q_xyz_high, p.ca_tau_pred);
+            p.ca_tau, p.huber_k, p.accel_retention, p.ca_tau_pred);
 
         Eigen::VectorXd R_lik_dig(4);
         R_lik_dig << p.r_lik_yaw, p.r_lik_yaw, p.r_lik_dist, 1.0e-4;
@@ -468,7 +463,6 @@ int main(int argc, char** argv) {
             const auto& diag = imm.diagnostics();
             ev.mu_cv = diag.mu_cv;
             ev.mu_ca = diag.mu_ca;
-            ev.mu_agile = diag.mu_agile;
             ev.err3d_cv = (c_cv_lead - c_lead_true).norm() * 100.0;
             ev.err3d_imm = (c_imm_lead - c_lead_true).norm() * 100.0;
             evals.push_back(ev);
@@ -502,7 +496,7 @@ int main(int argc, char** argv) {
                            (std::min(var_x, var_y) > 0.05);
 
         std::vector<double> vt, xtrue, xobs, xcv, ximm, xtrlead, xpcv, xpimm;
-        std::vector<double> vtrue, atrue, vcv, vimm, aimm, acaraw, mucv, muca, muag;
+        std::vector<double> vtrue, atrue, vcv, vimm, aimm, acaraw, mucv, muca;
         std::vector<double> ecv, eimm, e3cv, e3imm;
         std::vector<double> cx_true, cy_true, cx_obs, cy_obs, cx_cv, cy_cv, cx_imm, cy_imm;
         std::vector<double> cx_trlead, cy_trlead, cx_pcv, cy_pcv, cx_pimm, cy_pimm;
@@ -513,7 +507,7 @@ int main(int argc, char** argv) {
         vt.reserve(n); xtrue.reserve(n); xobs.reserve(n); xcv.reserve(n); ximm.reserve(n);
         xtrlead.reserve(n); xpcv.reserve(n); xpimm.reserve(n);
         vtrue.reserve(n); atrue.reserve(n); vcv.reserve(n); vimm.reserve(n);
-        aimm.reserve(n); acaraw.reserve(n); mucv.reserve(n); muca.reserve(n); muag.reserve(n);
+        aimm.reserve(n); acaraw.reserve(n); mucv.reserve(n); muca.reserve(n);
         ecv.reserve(n); eimm.reserve(n); e3cv.reserve(n); e3imm.reserve(n);
         cx_true.reserve(n); cy_true.reserve(n); cx_obs.reserve(n); cy_obs.reserve(n);
         cx_cv.reserve(n); cy_cv.reserve(n); cx_imm.reserve(n); cy_imm.reserve(n);
@@ -549,7 +543,6 @@ int main(int argc, char** argv) {
             acaraw.push_back(ev.a_ca[p_idx]);
             mucv.push_back(ev.mu_cv);
             muca.push_back(ev.mu_ca);
-            muag.push_back(ev.mu_agile);
             ecv.push_back(err_prim_cv);
             eimm.push_back(err_prim_imm);
             e3cv.push_back(ev.err3d_cv);
@@ -614,7 +607,7 @@ int main(int argc, char** argv) {
         std::printf("{");
         std::printf(
             "\"meta\":{\"sim_path\":\"%s\",\"description\":\"%s\",\"primary_axis\":\"%s\","
-            "\"is_2d\":%s,\"pnp_enabled\":%s,\"colored_noise\":%s,\"has_agile\":%s,"
+            "\"is_2d\":%s,\"pnp_enabled\":%s,\"colored_noise\":%s,"
             "\"valid_frames\":%zu,\"total_frames\":%d,\"duration\":%.3f,\"eval_start\":%.3f,"
             "\"limits_satisfied\":%s,\"max_position_shift\":%.4f},",
             jsonEscape(sim_yaml).c_str(),
@@ -623,7 +616,6 @@ int main(int argc, char** argv) {
             is_2d ? "true" : "false",
             setup.sensor.pnp.enabled ? "true" : "false",
             setup.sensor.colored.enabled ? "true" : "false",
-            (p.q_xyz_high > 0.0) ? "true" : "false",
             frames.size(), total_obs_ticks, duration, eval_start,
             setup.limits_satisfied ? "true" : "false",
             finiteOrZero(setup.max_position_shift));
@@ -682,7 +674,6 @@ int main(int argc, char** argv) {
         printJsonArr("a_ca_raw", acaraw);
         printJsonArr("mu_cv", mucv);
         printJsonArr("mu_ca", muca);
-        printJsonArr("mu_agile", muag);
         printJsonArr("err_cv", ecv);
         printJsonArr("err_imm", eimm);
         printJsonArr("err3d_cv", e3cv);

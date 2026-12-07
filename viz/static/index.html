@@ -18,13 +18,12 @@
   </div>
   <div id="scenario-meta" class="meta-hint">加载场景中...</div>
   <div class="presets">
-    <button onclick="applyPreset('new_std')" class="primary">新版 standard3 (2模型)</button>
-    <button onclick="applyPreset('three_model')">3模型 (CV+CA+Agile)</button>
+    <button onclick="applyPreset('new_std')" class="primary">新版 standard3</button>
     <button onclick="applyPreset('robust_dist')">稳健测距 (r_dist=0.2)</button>
     <button onclick="applyPreset('safe_car')">实车首测保守</button>
   </div>
 
-  <div class="sec-title">IMM 核心参数 (CV + Singer-CA [+ Agile])</div>
+  <div class="sec-title">IMM 核心参数 (CV + Singer-CA)</div>
   <div id="sliders-imm"></div>
 
   <div class="sec-title">物理量级观测噪声 R &amp; 基线</div>
@@ -341,7 +340,6 @@
         <span class="leg-item"><span class="swatch" style="background:#fb923c"></span>IMM 输出 a</span>
         <span class="leg-item"><span class="swatch" style="background:#2dd4bf"></span>CA 分支原始 a</span>
         <span class="leg-item"><span class="swatch" style="background:#a78bfa"></span>μ_ca (机动总权重)</span>
-        <span class="leg-item" id="leg-mu-agile" style="display:none;"><span class="swatch" style="background:#eab308"></span>μ_agile</span>
       </div>
     </div>
     <div class="canvas-wrap"><canvas id="c-acc"></canvas></div>

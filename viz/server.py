@@ -27,7 +27,7 @@ SIM_CONFIG_DIR = ROOT_DIR / "configs" / "sim"
 ALLOWED_PARAMS = [
     "sim", "scenario", "sensor_mode", "duration", "eval_start",
     "r_yaw", "r_dist_base", "r_angle_base", "r_lik_yaw", "r_lik_dist",
-    "q_cv_base", "q_yaw", "q_cv", "q_jerk", "q_yaw_ca", "q_xyz_high",
+    "q_cv_base", "q_yaw", "q_cv", "q_jerk", "q_yaw_ca",
     "ca_tau", "ca_tau_pred", "pi_cv", "pi_ca", "mu_cv", "p0_accel",
     "huber_k", "accel_retention", "pixel_sigma", "lead_ms",
     "use_lik_r", "optimize_yaw", "colored_noise", "seed",
